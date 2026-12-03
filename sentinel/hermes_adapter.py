@@ -90,6 +90,47 @@ def _mentions_credential(command: str) -> bool:
     return any(word and _sensitive_path(word) for word in _WORDS.split(command))
 
 
+def _foreground_timeout_cap():
+    try:
+        from tools.terminal_tool import FOREGROUND_MAX_TIMEOUT
+        return FOREGROUND_MAX_TIMEOUT if type(FOREGROUND_MAX_TIMEOUT) is int else None
+    except (ImportError, AttributeError):
+        return None
+
+
+def _terminal_approval_details(args):
+    # Unknown options, aliases with nondefault behavior, and background
+    # requests cannot inherit a foreground-only approval.
+    defaults = {'background': False, 'pty': False, 'notify': False,
+                'notify_on_complete': False, 'heartbeat': 0,
+                'persist_on_release': False}
+    for key, value in args.items():
+        if key in {'command', 'workdir', 'timeout'}:
+            continue
+        if key == 'watch_patterns' and (value is None or value == []):
+            continue
+        if key not in defaults or (value is not None and
+                (type(value) is not type(defaults[key]) or value != defaults[key])):
+            return None
+    timeout = args.get('timeout')
+    if timeout is not None:
+        cap = _foreground_timeout_cap()
+        if type(timeout) is not int or cap is None or not 1 <= timeout <= cap:
+            return None
+    cmd = approval_command(args.get('command'))
+    supplied = args.get('workdir')
+    if supplied is None or supplied == '':
+        directory = 'Hermes session default (not resolved by Sentinel)'
+    else:
+        directory = approval_command(supplied)
+        if directory is None or not Path(directory).is_absolute():
+            return None
+    if cmd is None:
+        return None
+    time_label = 'Hermes default' if timeout is None else f'{timeout} seconds'
+    return f'Requested workdir: {directory}\nTimeout: {time_label}\nCommand:\n{cmd}'
+
+
 def _image_action(args: dict) -> Action:
     raw = args.get('image_url')
     if not isinstance(raw, str) or not raw:
@@ -250,16 +291,10 @@ class SentinelHook:
             decision = evaluate(action, policy, audit_key)
             # An unclassified command is approvable only if the person can see all of it.
             # Otherwise it is recorded and enforced as a block, in both modes.
-            shown = shown_workdir = None
+            terminal_details = None
             if decision.verdict == 'pending' and action.operation == 'terminal_exec':
-                shown = approval_command(args.get('command'))
-                if args.get('workdir') is None:
-                    shown_workdir = '[Hermes session default; not resolved by Sentinel]'
-                else:
-                    shown_workdir = approval_command(args['workdir'])
-                    if shown_workdir is not None and not Path(shown_workdir).is_absolute():
-                        shown_workdir = None
-                if shown is None or shown_workdir is None:
+                terminal_details = _terminal_approval_details(args)
+                if terminal_details is None:
                     decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
             event_id = secrets.token_hex(12)
             entry = {
@@ -303,7 +338,15 @@ class SentinelHook:
                     label = _TEST_COMMANDS[tuple(shlex.split(args['command']))]
                     context = f'command={label}, workspace={workspace}'
                 elif action.operation == 'terminal_exec':
-                    context = f'tool=terminal, requested workdir={shown_workdir!r}, command={shown!r}'
+                    return {
+                        'action': 'approve',
+                        'rule_key': f'sentinel:{event_id}',
+                        'message': (
+                            f'Sentinel Governance terminal approval: policy={decision.rule_id}, event={event_id}.\n'
+                            'Approve this one command only. Sentinel does not vet what the command does.\n'
+                            + terminal_details
+                        ),
+                    }
                 elif action.operation in _WHOLE_TOOL:
                     name = action.tool_name
                     label = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', name) else '[redacted]'
@@ -327,16 +370,13 @@ class SentinelHook:
                         + ('Authorize one invocation of this whole tool; it may perform any operation '
                          'the tool permits. Arguments are not shown or approved individually.'
                          if action.operation in _WHOLE_TOOL
-                         else 'Approve this one command only. Sentinel checked it only for credential '
-                         'file names; it does not vet what the command does.'
-                         if action.operation == 'terminal_exec'
                          else 'Approve this exact request only.')
                     ),
                 }
             if decision.reason == 'approval_display_unavailable':
                 return {'action': 'block', 'message': (
-                    f'Sentinel Governance blocked this command (event {event_id}): its command or '
-                    'working directory could not be shown unchanged for approval. '
+                    f'Sentinel Governance blocked this command (event {event_id}): the command, workdir, '
+                    'or execution options did not pass the approval display check. '
                     + _REFUSAL_GUIDANCE)}
             return {
                 'action': 'block',

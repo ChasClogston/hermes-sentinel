@@ -21,6 +21,8 @@ policy = home/'policy.json'
 policy.write_text(json.dumps({'version':1,'rules':[
     {'id':'allow-files','effect':'allow','operations':['unknown'],'tools':['read_file','search_files','write_file','patch']},
     {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']},
+    {'id':'deny-credential-command','priority':90,'effect':'deny','operations':['terminal_exec'],
+     'source_classes':['credential_file']},
     {'id':'approve-command','effect':'require_approval','operations':['terminal_exec'],'tools':['terminal']}]}))
 policy.chmod(0o600)
 config = home/'config.yaml'
@@ -105,16 +107,18 @@ with patch.object(audit_detail, '_redactor', return_value=remove_fixture), \
      patch('tools.approval.request_tool_approval', side_effect=[
         {'approved': True}, {'approved': False, 'message': 'Synthetic denied'},
      ]) as approval:
-    terminal = {'command': 'echo hello', 'workdir': str(home)}
+    terminal = {'command': 'echo hello', 'workdir': str(home), 'timeout': 20}
     assert handle_function_call('terminal', terminal) == 'synthetic terminal effect'
     assert 'Synthetic denied' in str(handle_function_call('terminal', terminal))
     assert 'blocked' in str(handle_function_call('terminal', {'command': 'echo ' + fixture})).lower()
+    assert 'blocked' in str(handle_function_call('terminal', {**terminal, 'background': True})).lower()
     assert effect.call_count == 1
     assert approval.call_count == 2
     first, second = approval.call_args_list
     for record in (first, second):
         assert record.args[0] == 'terminal'
-        assert 'echo hello' in record.args[1] and str(home) in record.args[1]
+        assert record.args[1].endswith('Command:\necho hello')
+        assert str(home) in record.args[1] and 'Timeout: 20 seconds' in record.args[1]
     assert first.kwargs['rule_key'] != second.kwargs['rule_key']
 
 journal=home/'sentinel/audit.jsonl'

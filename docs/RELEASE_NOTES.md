@@ -3,7 +3,7 @@
 Enforce readiness (ISSUE-235). Not production-enabled; every installed home stays in audit until the owner changes its mode.
 
 - Replay basis: the Claude-Studio audit journal replayed against PR #10 (head `276b4ab`) blocked all 564 terminal commands, 100 writes and 10 patches under enforce.
-- Terminal: `terminal_read` allow (short read-only list, validated arguments, no shell syntax, no credential name); `terminal_exec` approval only when the prompt can show an unchanged command; blocked if the display check fails (`approval_display_unavailable`) or when its text names a credential file (`deny-terminal-credential-reference`). The loader refuses `allow` for `terminal_exec`. curl accepts `-m`.
+- Terminal: `terminal_read` allow (short read-only list, validated arguments, no shell syntax, no credential name); `terminal_exec` approval only for a displayable literal command and foreground tool options; blocked if the display check fails (`approval_display_unavailable`) or when its text names a credential file under the bundled policy (`deny-terminal-credential-reference`). The loader refuses `allow` for `terminal_exec`. curl accepts `-m`.
 - Writes (`file_write`): scratch and direct new-file writes to `relay-approvals/pending/` allowed; `skills/` allowed (`allow-skill-self-edit`, matching the owner's keep-self-editing decision); `plugin-data/` and `cron/` approval; files outside Hermes homes approval; multi-target patches need one shared class.
 - `skill_view` allowed. `vision_analyze` classified by source (inline, external URL, local/private URL, scratch/media cache, other local file).
 - Filename-only search may name a scratch folder; content search over folders stays refused.

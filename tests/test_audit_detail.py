@@ -166,6 +166,25 @@ class FieldUnitTests(unittest.TestCase):
             self.assertEqual(sum(json.loads(row)['reason_code'] == 'approval_display_unavailable'
                                  for row in data.splitlines()), 2)
 
+    def test_approval_renders_literal_and_refuses_nonforeground_options(self):
+        from sentinel.hermes_adapter import _terminal_approval_details
+        command = r"printf '%s\n' hello"
+        with patch.object(audit_detail, '_redactor', return_value=fake_redactor), \
+             patch('sentinel.hermes_adapter._foreground_timeout_cap', return_value=600):
+            shown = _terminal_approval_details({'command': command, 'timeout': 20,
+                                               'background': False, 'workdir': ''})
+            self.assertTrue(shown.endswith('Command:\n' + command))
+            self.assertIn('Timeout: 20 seconds', shown)
+            self.assertIn('Hermes session default', shown)
+            for options in ({'background': True}, {'timeout': 601}, {'timeout': True},
+                            {'pty': True}, {'notify': True}, {'heartbeat': 60},
+                            {'persist_on_release': True}, {'notify_on_complete': True},
+                            {'watch_patterns': ['ready']}, {'unexpected': False}):
+                with self.subTest(options=options):
+                    self.assertIsNone(_terminal_approval_details({'command': command, **options}))
+        with patch('sentinel.hermes_adapter._foreground_timeout_cap', return_value=None):
+            self.assertIsNone(_terminal_approval_details({'command': command, 'timeout': 20}))
+
     def test_journal_schema(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'audit.jsonl'

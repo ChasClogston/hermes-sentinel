@@ -23,7 +23,7 @@ class AdapterTests(unittest.TestCase):
             with patch('sentinel.audit_detail._redactor', return_value=lambda v, **k: v):
                 result = hook('terminal', {'command':'python -c "print(1)"'}, 's')
                 self.assertEqual(result['action'],'approve')
-                self.assertIn('command=' + repr('python -c "print(1)"'), result['message'])
+                self.assertTrue(result['message'].endswith('Command:\npython -c "print(1)"'))
                 self.assertIn('Approve this one command only', result['message'])
                 long_command = 'echo ' + 'a' * 2000
                 self.assertEqual(hook('terminal', {'command':long_command}, 's')['action'],'block')

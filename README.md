@@ -290,11 +290,14 @@ classifications so that enforce stops only what it should:
   1,000 characters, non-printable or non-ASCII text, unavailable redaction, or an
   explicit working directory that fails the same check with an absolute path are
   blocked with `reason_code: approval_display_unavailable`. An omitted directory is
-  labeled as the unresolved Hermes session default. This is a preflight check,
+  labeled as the unresolved Hermes session default. The request displays the
+  timeout and does not offer approval for background, persistent, unknown or
+  other nondefault execution options. Explicit timeouts must fit the live Hermes
+  foreground limit. This is a preflight check,
   not evidence that every approval client renders the whole request faithfully. A policy may deny or approve
   `terminal_exec`, never allow it. A command whose text names a credential file
   (`.env`, `auth.json`, `config.yaml`, `state.db`, `openclaw.json`, `.ssh/`, names
-  containing secret/credential/token, ...) is blocked by
+  containing secret/credential/token, ...) is blocked under the bundled policy by
   `deny-terminal-credential-reference`. That check reads only the command text: variables,
   encodings and indirection avoid it. The approval is the control; the check removes the
   obvious cases from what a person is asked to approve. The curl grammar also accepts `-m`.
