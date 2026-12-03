@@ -4,15 +4,19 @@ from pathlib import Path
 import re
 import stat
 
-_READ = {'read_file', 'search_files'}
+_READ = {'read_file', 'search_files', 'vision_analyze'}
 _WRITE = {'write_file', 'patch'}
 _SENSITIVE = {'.env', '.netrc', '.npmrc', '.pgpass', 'config.yaml', 'config.yml',
               'credentials.json', 'auth.json', 'hosts.yml', 'state.db',
-              'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'login.keychain-db', '.claude.json', '.zsh_history', '.bash_history'}
+              'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'login.keychain-db', '.claude.json', '.zsh_history', '.bash_history',
+              'openclaw.json'}
 _PRIVATE = {'.ssh', '.aws', '.kube', '.docker', '.gnupg', 'keychains', 'keyrings'}
 _HINT = re.compile(r'secret|credential|token|password|auth|creds', re.I)
 _SINGLE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$')
 _MOVE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$')
+# Hermes media caches that vision_analyze reads (cache/images, cache/vision, ...).
+_MEDIA = ('images', 'vision', 'video', 'videos', 'audio', 'documents')
+_REMOTE_IMAGE = ('data:', 'http://', 'https://')
 
 
 def context(home=None, policy_path=None):
@@ -26,6 +30,8 @@ def _paths(tool, args):
     if not isinstance(args, dict):
         raise ValueError('invalid file arguments')
     paths = []
+    if tool == 'vision_analyze':
+        return [args.get('image_url')]
     if tool == 'patch' and args.get('mode', 'replace') == 'patch':
         text = args.get('patch')
         if not isinstance(text, str) or not text or len(text) > 1_048_576:
@@ -85,10 +91,18 @@ def _protected(path, targets):
     return False
 
 
+def _under(path, base):
+    return path != base and path.is_relative_to(base)
+
+
 def file_access(tool, args, profile_home=None, policy_path=None):
     """Return a pre-rule veto and file scope for known host file tools."""
     if tool not in _READ | _WRITE:
         return None, None
+    if tool == 'vision_analyze':
+        image = args.get('image_url') if isinstance(args, dict) else None
+        if isinstance(image, str) and image[:8].lower().startswith(_REMOTE_IMAGE):
+            return None, None  # URLs and inline data are classified by the adapter, not as files
     try:
         if profile_home is None:
             from .settings import current_home
@@ -105,7 +119,7 @@ def file_access(tool, args, profile_home=None, policy_path=None):
         scratch = home / 'cache' / 'scratch'
         root = home.parent.parent if home.parent.name == 'profiles' else home
         state_roots = [home, root]
-        scope = 'unknown'
+        scopes = []
         for raw in _paths(tool, args):
             if not isinstance(raw, str) or not raw or not raw.isprintable() or not Path(raw).is_absolute():
                 return 'ambiguous-file-target', None
@@ -116,9 +130,14 @@ def file_access(tool, args, profile_home=None, policy_path=None):
                 if item.is_symlink():
                     return 'ambiguous-file-target', None
             resolved = path.resolve()
+            # Filename-only search may name a scratch folder: it lists names without reading
+            # contents. Content search over a folder stays refused (it can read credential files).
+            name_search = (tool == 'search_files' and args.get('target') == 'files'
+                           and (resolved == scratch or resolved.is_relative_to(scratch)))
             try:
                 info = path.stat()
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                folder_ok = name_search and stat.S_ISDIR(info.st_mode)
+                if not folder_ok and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                     return 'ambiguous-file-target', None
             except FileNotFoundError:
                 pass
@@ -126,17 +145,28 @@ def file_access(tool, args, profile_home=None, policy_path=None):
                 return 'governance-file-protected', None
             if _sensitive(path) or _sensitive(resolved):
                 return 'credential-file-protected', None
-            # Scratch is the sole automatic read root. Reviewed source may
-            # be read with approval, while Hermes state stays protected.
-            in_scratch = resolved.is_relative_to(scratch) and resolved != scratch
+            # Scratch is the automatic read/write root (search may name the root itself).
+            # Reviewed source may be read with approval. Named Hermes work folders are
+            # carved out for writes only; all other Hermes state stays protected.
+            in_scratch = _under(resolved, scratch) or (name_search and resolved == scratch)
+            media = tool == 'vision_analyze' and any(_under(resolved, home / 'cache' / name) for name in _MEDIA)
             source = (resolved.suffix.casefold() in {'.py', '.md'}
                       and any(resolved.is_relative_to(home / name) for name in ('skills', 'plugins')))
+            writing = tool in _WRITE
+            relay = writing and any(_under(resolved, base / 'relay-approvals' / 'pending') for base in {home, root})
+            work_state = writing and any(_under(resolved, home / name) for name in ('plugin-data', 'cron'))
+            skill = writing and _under(resolved, home / 'skills')
             is_state = (any(part.casefold() == '.hermes' for part in resolved.parts)
                         or _protected(resolved, state_roots))
-            if is_state and not (in_scratch or (source and tool in _READ)):
-                return 'credential-file-protected', None
-            if tool == 'read_file' and in_scratch:
-                scope = 'workspace_file'
-        return None, scope
+            if is_state and not (in_scratch or media or relay or work_state or skill
+                                 or (source and tool in _READ)):
+                return 'hermes-state-protected', None
+            scopes.append('workspace_file' if in_scratch or media
+                          else 'relay_queue' if relay
+                          else 'hermes_work_state' if work_state
+                          else 'skill_file' if skill
+                          else 'unknown')
+        # Every target of a multi-file patch must share one scope; otherwise fall back to unknown.
+        return None, scopes[0] if len(set(scopes)) == 1 else 'unknown'
     except (OSError, ValueError, RuntimeError):
         return 'ambiguous-file-target', None

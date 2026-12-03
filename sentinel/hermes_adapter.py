@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from .audit import append_event
-from .audit_detail import detail_fields
+from .audit_detail import approval_command, detail_fields
 from .config import load_policy
 from .engine import Action, evaluate
 from .source_policy import safe_source, safe_url_path
@@ -33,12 +33,32 @@ _FAILURE_GUIDANCE = (
 _SHELL_META = re.compile(r'[;&|`<>\n\r$*?\[\]{}]')
 _SENSITIVE = {'.env', '.netrc', '.npmrc', '.pgpass', 'id_rsa',
               'id_dsa', 'id_ecdsa', 'id_ed25519', 'credentials.json',
-              'auth.json', 'config.yaml', 'hosts.yml'}
-_PRIVATE_DIRS = {'.ssh', '.aws', '.kube', '.docker', '.gnupg'}
+              'auth.json', 'config.yaml', 'config.yml', 'hosts.yml', 'state.db',
+              'openclaw.json', '.claude.json', '.zsh_history', '.bash_history',
+              'login.keychain-db'}
+_PRIVATE_DIRS = {'.ssh', '.aws', '.kube', '.docker', '.gnupg', 'keychains'}
 _CURL_FLAGS = {'-s', '-S', '-sS', '-Ss', '--silent', '--show-error', '-f', '--fail'}
-_CURL_TIMEOUTS = {'--max-time', '--connect-timeout'}
+_CURL_TIMEOUTS = {'--max-time', '--connect-timeout', '-m'}
 _STRUCTURED_READS = {'read_file': 'file_read', 'search_files': 'file_search',
                      'web_search': 'web_read', 'web_extract': 'web_read'}
+_NAMED_OPERATIONS = {'write_file': 'file_write', 'patch': 'file_write', 'skill_view': 'skill_read'}
+# Whole-tool approvals: Sentinel does not show or approve arguments one by one.
+_WHOLE_TOOL = frozenset({'unknown', *_STRUCTURED_READS.values(), 'file_write', 'skill_read',
+                         'image_read', 'terminal_read'})
+# Read-only programs. Each validator sees the arguments after the program word; anything
+# it does not accept is classified as terminal_exec (approval), never as read-only.
+_READONLY = {
+    'pwd': lambda a: all(x in {'-L', '-P'} for x in a),
+    'whoami': lambda a: not a,
+    'date': lambda a: all(x[:1] in {'-', '+'} and not x.startswith(('-s', '--set', '-f')) for x in a),
+    'uname': lambda a: all(x.startswith('-') for x in a),
+    'hostname': lambda a: all(x in {'-s', '-f', '-d', '--short', '--fqdn'} for x in a),
+    'which': lambda a: bool(a),
+    'ls': lambda a: True,
+    'df': lambda a: True,
+    'cd': lambda a: len(a) <= 1,
+}
+_WORDS = re.compile(r'''[\s;&|<>()`'"=,@:]+''')
 _TEST_COMMANDS = {
     ('pytest',): 'pytest',
     ('python', '-m', 'pytest'): 'python -m pytest',
@@ -60,6 +80,28 @@ def _sensitive_path(raw: str) -> bool:
     )
 
 
+def _mentions_credential(command: str) -> bool:
+    """Best-effort hard block: a credential file named anywhere in the command text.
+
+    Not a boundary: variables, encodings and indirection can avoid it. The approval
+    requirement for every unclassified command is the control; this only removes the
+    obvious cases from what a person is asked to approve.
+    """
+    return any(word and _sensitive_path(word) for word in _WORDS.split(command))
+
+
+def _image_action(args: dict) -> Action:
+    raw = args.get('image_url')
+    if not isinstance(raw, str) or not raw:
+        return Action('other', 'unknown')
+    head = raw[:8].lower()
+    if head.startswith('data:'):
+        return Action('other', 'image_read', None, 'inline_image')
+    if head.startswith(('http://', 'https://')):
+        return Action('other', 'image_read', raw, 'none')
+    return Action('other', 'image_read')  # local file: file_guards sets the scope or a veto
+
+
 def normalize(tool_name: str, args: dict, **file_context) -> Action:
     from .file_guards import file_access
     action = _normalize(tool_name, args)
@@ -78,27 +120,38 @@ def _normalize(tool_name: str, args: dict) -> Action:
         return Action('other', 'unknown')
     if tool_name in _STRUCTURED_READS:
         return Action('other', _STRUCTURED_READS[tool_name])
+    if tool_name in _NAMED_OPERATIONS:
+        return Action('other', _NAMED_OPERATIONS[tool_name])
+    if tool_name == 'vision_analyze':
+        return _image_action(args)
     if tool_name != 'terminal':
         return Action('other', 'unknown')
     cmd = args.get('command')
     if not isinstance(cmd, str) or not cmd.strip() or len(cmd) > 16384:
         return Action('terminal', 'unknown')
+    # Anything below that is not read-only, a test run or the exact curl grammar is an
+    # unclassified command: one-at-a-time approval, or a hard block if it names a credential.
+    other = Action('terminal', 'terminal_exec', None,
+                   'credential_file' if _mentions_credential(cmd) else 'unknown')
     if _SHELL_META.search(cmd) or '\\' in cmd:
-        return Action('terminal', 'unknown')
+        return other
     try:
         tok = shlex.split(cmd, posix=True)
     except ValueError:
-        return Action('terminal', 'unknown')
+        return other
     if not tok:
         return Action('terminal', 'unknown')
     if tuple(tok) in _TEST_COMMANDS:
         return Action('terminal', 'test_execution')
+    check = _READONLY.get(tok[0])
+    if check is not None and other.source_class == 'unknown' and check(tok[1:]):
+        return Action('terminal', 'terminal_read')
 
     # Do not approve a different binary simply because its basename is "curl".
     # curl -q MUST be its first option; otherwise ~/.curlrc can silently add
     # proxies, destinations, file outputs, and other uninspected behavior.
     if tok[0] != 'curl' or len(tok) < 3 or tok[1] != '-q':
-        return Action('terminal', 'unknown')
+        return other
     tok = [tok[0], *tok[2:]]
     # Keep the upload grammar exact. GET accepts only options with no effect
     # on destinations, request data, or local files.
@@ -112,18 +165,18 @@ def _normalize(tool_name: str, args: dict) -> Action:
                 continue
             if option in _CURL_TIMEOUTS and re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', next(options, '')):
                 continue
-            return Action('terminal', 'unknown')
+            return other
         uri = tok[-1]
     try:
         parsed = urlsplit(uri)
         if (parsed.scheme.lower() not in {'http', 'https'}
                 or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.fragment):
-            return Action('terminal', 'unknown')
+            return other
         if parsed.port == 0:
-            return Action('terminal', 'unknown')
+            return other
     except ValueError:
-        return Action('terminal', 'unknown')
+        return other
     path_ok, _ = safe_url_path(uri)
     if source is None:
         return Action('terminal', 'network_request', uri,
@@ -195,6 +248,13 @@ class SentinelHook:
                             if binding is not None else {})
             action = normalize(tool_name, args, **file_context)
             decision = evaluate(action, policy, audit_key)
+            # An unclassified command is approvable only if the person can see all of it.
+            # Otherwise it is recorded and enforced as a block, in both modes.
+            shown = None
+            if decision.verdict == 'pending' and action.operation == 'terminal_exec':
+                shown = approval_command(args.get('command'))
+                if shown is None:
+                    decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
             event_id = secrets.token_hex(12)
             entry = {
                 'event_id': event_id,
@@ -208,7 +268,8 @@ class SentinelHook:
                                    else 'matched'),
                 'enforcement_mode': mode,
                 'policy_id': decision.rule_id,
-                'reason_code': 'policy_decision',
+                'reason_code': ('approval_display_unavailable'
+                                if decision.reason == 'approval_display_unavailable' else 'policy_decision'),
                 'execution_status': ('not_enforced' if mode == 'audit'
                                      else 'blocked_by_sentinel' if decision.verdict == 'blocked'
                                      else 'approval_requested' if decision.verdict == 'pending'
@@ -235,7 +296,9 @@ class SentinelHook:
                 if action.operation == 'test_execution':
                     label = _TEST_COMMANDS[tuple(shlex.split(args['command']))]
                     context = f'command={label}, workspace={workspace}'
-                elif action.operation == 'unknown' or action.operation in _STRUCTURED_READS.values():
+                elif action.operation == 'terminal_exec':
+                    context = f'tool=terminal, workspace={workspace}, command (redacted)={shown}'
+                elif action.operation in _WHOLE_TOOL:
                     name = action.tool_name
                     label = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', name) else '[redacted]'
                     context = f'tool={label}, scope=whole tool; arguments are not inspected'
@@ -257,10 +320,18 @@ class SentinelHook:
                         f'policy={decision.rule_id}, event={event_id}. '
                         + ('Authorize one invocation of this whole tool; it may perform any operation '
                          'the tool permits. Arguments are not shown or approved individually.'
-                         if action.operation == 'unknown' or action.operation in _STRUCTURED_READS.values()
+                         if action.operation in _WHOLE_TOOL
+                         else 'Approve this one command only. Sentinel checked it only for credential '
+                         'file names; it does not vet what the command does.'
+                         if action.operation == 'terminal_exec'
                          else 'Approve this exact request only.')
                     ),
                 }
+            if decision.reason == 'approval_display_unavailable':
+                return {'action': 'block', 'message': (
+                    f'Sentinel Governance blocked this command (event {event_id}): it could not be '
+                    'shown in full for approval (too long, or redaction unavailable). '
+                    + _REFUSAL_GUIDANCE)}
             return {
                 'action': 'block',
                 'message': (f'Sentinel Governance policy blocked this tool call (event {event_id}). '

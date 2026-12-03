@@ -54,7 +54,7 @@ Test enforcement only in this disposable profile:
 export SENTINEL_GOVERNANCE_MODE=enforce
 ```
 
-**Enforcement is deliberately restrictive:** recognized test commands require Hermes approval and the prompt displays their allowlisted command label, obvious credential file transfers are blocked, a recognized external transfer requests Hermes native approval, and all other unrecognized operations are blocked. This default policy is unsuitable for ordinary daily use.
+**Enforcement under the bundled policy (v0.9.0):** read-only commands (`pwd`, `ls`, `date`, `whoami`, `uname`, `hostname`, `which`, `cd`, `df`, in their non-setting forms) run; recognized test commands require approval with their allowlisted label; obvious credential file transfers are blocked; a recognized external transfer requests approval; every other terminal command requests one-at-a-time approval and the prompt shows the command after Hermes redaction. A command that names a credential file is blocked, and one that cannot be shown in full (over 1,500 characters, or redaction unavailable) is blocked. Unknown tools are still blocked. Expect frequent prompts: roll enforce out one profile at a time, keep cron-driven and messaging-only profiles in audit, and use `mode: audit` as the one-step return. See **Enforce readiness (v0.9.0)**.
 
 ## Profile settings (v0.7.0)
 
@@ -276,3 +276,44 @@ The curl classifier accepts a bounded set of display and timeout flags with
 `-q` first. Redirects and file output remain outside that classification.
 Tool names remain subject to registry verification and redaction. The
 `tool_name_status` field identifies missing or withheld names.
+
+### Enforce readiness (v0.9.0)
+
+A replay of a real audit journal against v0.8.x rules showed that enforce mode would
+block every terminal command, write and patch that agents made. v0.9.0 adds
+classifications so that enforce stops only what it should:
+
+- **Terminal.** `terminal_read` (allowed): one program from a short read-only list, no
+  shell syntax, arguments the program cannot use to change state, and no credential
+  name. `terminal_exec` (approval): every other command. The approval prompt shows the
+  command after forced Hermes redaction (control characters escaped). Commands longer
+  than 1,500 characters, or any command when the redactor is unavailable, are blocked
+  instead, with `reason_code: approval_display_unavailable`. A policy may deny or approve
+  `terminal_exec`, never allow it. A command whose text names a credential file
+  (`.env`, `auth.json`, `config.yaml`, `state.db`, `openclaw.json`, `.ssh/`, names
+  containing secret/credential/token, ...) is blocked by
+  `deny-terminal-credential-reference`. That check reads only the command text: variables,
+  encodings and indirection avoid it. The approval is the control; the check removes the
+  obvious cases from what a person is asked to approve. The curl grammar also accepts `-m`.
+- **Writes.** `write_file`/`patch` are `file_write`. Allowed: the profile's `cache/scratch`,
+  and new files under `relay-approvals/pending/` (the approve-CODE queue; approval still
+  needs the person's code). Allowed: the profile's `skills/`, so skill self-editing keeps
+  working (rule `allow-skill-self-edit`; replace it with an approval rule to gate it).
+  Approval: the profile's `plugin-data/` and `cron/`. Approval: ordinary files outside
+  Hermes homes. Every target of a multi-file patch must share one class. Governance,
+  credential and other Hermes-state protections still apply first.
+- **Named tools.** `skill_view` is allowed. `vision_analyze`: inline `data:` images,
+  external `https`/`http` images, scratch images and Hermes media caches (`cache/images`,
+  `cache/vision`, `cache/video(s)`, `cache/audio`, `cache/documents`) are allowed; images
+  on local or private network hosts and local files elsewhere need approval; Hermes
+  state and credential-named files are blocked.
+- **Search.** Filename-only search (`target: files`) may name a scratch folder. Content
+  search still requires a named regular file, because a folder content search can read
+  credential files inside it.
+- **Labels.** Blocks for Hermes state that is not credential-shaped (logs, sessions,
+  memories, `gateway_state.json`, `plugin-data` reads, ...) now use `hermes-state-protected`
+  instead of `credential-file-protected`.
+- **Compatibility.** Operator rules written for `unknown` with a tools list still match
+  the operations that used to be `unknown` (`file_write`, `skill_read`, `image_read`,
+  `terminal_read`, `terminal_exec`). A custom policy does not inherit the bundled
+  read-only allow.
