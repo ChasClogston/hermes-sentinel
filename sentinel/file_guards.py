@@ -134,13 +134,14 @@ def file_access(tool, args, profile_home=None, policy_path=None):
             # contents. Content search over a folder stays refused (it can read credential files).
             name_search = (tool == 'search_files' and args.get('target') == 'files'
                            and (resolved == scratch or resolved.is_relative_to(scratch)))
+            exists = True
             try:
                 info = path.stat()
                 folder_ok = name_search and stat.S_ISDIR(info.st_mode)
                 if not folder_ok and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                     return 'ambiguous-file-target', None
             except FileNotFoundError:
-                pass
+                exists = False
             if tool in _WRITE and _protected(resolved, protected):
                 return 'governance-file-protected', None
             if _sensitive(path) or _sensitive(resolved):
@@ -154,6 +155,11 @@ def file_access(tool, args, profile_home=None, policy_path=None):
                       and any(resolved.is_relative_to(home / name) for name in ('skills', 'plugins')))
             writing = tool in _WRITE
             relay = writing and any(_under(resolved, base / 'relay-approvals' / 'pending') for base in {home, root})
+            # This is a preflight policy, not an atomic exclusive-create guarantee.
+            # Only the queue's normal write path may propose a new direct entry.
+            if relay and (tool != 'write_file' or exists or not any(
+                    resolved.parent == base / 'relay-approvals' / 'pending' for base in {home, root})):
+                return 'relay-queue-create-only', None
             work_state = writing and any(_under(resolved, home / name) for name in ('plugin-data', 'cron'))
             skill = writing and _under(resolved, home / 'skills')
             is_state = (any(part.casefold() == '.hermes' for part in resolved.parts)

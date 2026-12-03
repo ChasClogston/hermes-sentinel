@@ -102,6 +102,27 @@ class FileTests(unittest.TestCase):
             _, decision = decide('write_file', {'path': outside, 'content': 'x'}, home)
             self.assertEqual((decision.verdict, decision.rule_id), ('pending', 'approve-file-write'))
 
+    def test_relay_only_allows_new_direct_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / '.hermes'
+            home = root / 'profiles' / 'test'
+            pending = root / 'relay-approvals' / 'pending'
+            pending.mkdir(parents=True)
+            old = pending / 'existing.md'
+            old.write_text('pending')
+            new = pending / 'new.md'
+            for tool, args in (
+                ('write_file', {'path': str(old), 'content': 'replacement'}),
+                ('write_file', {'path': str(pending / 'subdir' / 'new.md'), 'content': 'draft'}),
+                ('patch', {'path': str(new), 'old_string': 'old', 'new_string': 'new'}),
+            ):
+                with self.subTest(tool=tool, args=args):
+                    _, decision = decide(tool, args, home)
+                    self.assertEqual((decision.verdict, decision.rule_id),
+                                     ('blocked', 'relay-queue-create-only'))
+            _, decision = decide('write_file', {'path': str(new), 'content': 'draft'}, home)
+            self.assertEqual(decision.verdict, 'allowed')
+
     def test_patch_targets_must_share_a_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve() / '.hermes'

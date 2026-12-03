@@ -1,8 +1,8 @@
 """Conservative Hermes action-governance hook.
 
 Approved grammar is deliberately tiny. Unknown actions block in enforcement mode.
-No proposed shell commands are executed by this module. Commands are serialized only after Hermes
-redaction, and only for profiles that set `audit_detail: commands` (audit_detail.py).
+No proposed shell commands are executed by this module. Journal command detail
+requires opt-in; approval text uses a separate bounded display check.
 """
 from __future__ import annotations
 
@@ -250,10 +250,16 @@ class SentinelHook:
             decision = evaluate(action, policy, audit_key)
             # An unclassified command is approvable only if the person can see all of it.
             # Otherwise it is recorded and enforced as a block, in both modes.
-            shown = None
+            shown = shown_workdir = None
             if decision.verdict == 'pending' and action.operation == 'terminal_exec':
                 shown = approval_command(args.get('command'))
-                if shown is None:
+                if args.get('workdir') is None:
+                    shown_workdir = '[Hermes session default; not resolved by Sentinel]'
+                else:
+                    shown_workdir = approval_command(args['workdir'])
+                    if shown_workdir is not None and not Path(shown_workdir).is_absolute():
+                        shown_workdir = None
+                if shown is None or shown_workdir is None:
                     decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
             event_id = secrets.token_hex(12)
             entry = {
@@ -297,7 +303,7 @@ class SentinelHook:
                     label = _TEST_COMMANDS[tuple(shlex.split(args['command']))]
                     context = f'command={label}, workspace={workspace}'
                 elif action.operation == 'terminal_exec':
-                    context = f'tool=terminal, workspace={workspace}, command (redacted)={shown}'
+                    context = f'tool=terminal, requested workdir={shown_workdir!r}, command={shown!r}'
                 elif action.operation in _WHOLE_TOOL:
                     name = action.tool_name
                     label = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', name) else '[redacted]'
@@ -329,8 +335,8 @@ class SentinelHook:
                 }
             if decision.reason == 'approval_display_unavailable':
                 return {'action': 'block', 'message': (
-                    f'Sentinel Governance blocked this command (event {event_id}): it could not be '
-                    'shown in full for approval (too long, or redaction unavailable). '
+                    f'Sentinel Governance blocked this command (event {event_id}): its command or '
+                    'working directory could not be shown unchanged for approval. '
                     + _REFUSAL_GUIDANCE)}
             return {
                 'action': 'block',

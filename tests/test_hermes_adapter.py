@@ -23,12 +23,13 @@ class AdapterTests(unittest.TestCase):
             with patch('sentinel.audit_detail._redactor', return_value=lambda v, **k: v):
                 result = hook('terminal', {'command':'python -c "print(1)"'}, 's')
                 self.assertEqual(result['action'],'approve')
-                self.assertIn('command (redacted)=python -c "print(1)"', result['message'])
+                self.assertIn('command=' + repr('python -c "print(1)"'), result['message'])
                 self.assertIn('Approve this one command only', result['message'])
                 long_command = 'echo ' + 'a' * 2000
                 self.assertEqual(hook('terminal', {'command':long_command}, 's')['action'],'block')
             with patch('sentinel.audit_detail._redactor', return_value=lambda v, **k: v.replace('hunter2', '***')):
                 result = hook('terminal', {'command':'mysql -phunter2 -e "select 1"'}, 's')
+                self.assertEqual(result['action'], 'block')
                 self.assertNotIn('hunter2', result['message'])
     def test_simple_test_allowed(self):
         with tempfile.TemporaryDirectory() as d:

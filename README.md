@@ -54,7 +54,7 @@ Test enforcement only in this disposable profile:
 export SENTINEL_GOVERNANCE_MODE=enforce
 ```
 
-**Enforcement under the bundled policy (v0.9.0):** read-only commands (`pwd`, `ls`, `date`, `whoami`, `uname`, `hostname`, `which`, `cd`, `df`, in their non-setting forms) run; recognized test commands require approval with their allowlisted label; obvious credential file transfers are blocked; a recognized external transfer requests approval; every other terminal command requests one-at-a-time approval and the prompt shows the command after Hermes redaction. A command that names a credential file is blocked, and one that cannot be shown in full (over 1,500 characters, or redaction unavailable) is blocked. Unknown tools are still blocked. Expect frequent prompts: roll enforce out one profile at a time, keep cron-driven and messaging-only profiles in audit, and use `mode: audit` as the one-step return. See **Enforce readiness (v0.9.0)**.
+**Enforcement under the bundled policy (v0.9.0):** read-only commands (`pwd`, `ls`, `date`, `whoami`, `uname`, `hostname`, `which`, `cd`, `df`, in their non-setting forms) run; recognized test commands require approval with their allowlisted label; obvious credential file transfers are blocked; a recognized external transfer requests approval; every other terminal command requests one-at-a-time approval and the prompt shows the command only if it passes the unchanged-display check. A command that names a credential file or cannot be displayed unchanged is blocked. Unknown tools are still blocked. Expect frequent prompts: roll enforce out one profile at a time, keep cron-driven and messaging-only profiles in audit, and use `mode: audit` as the one-step return. See **Enforce readiness (v0.9.0)**.
 
 ## Profile settings (v0.7.0)
 
@@ -286,9 +286,12 @@ classifications so that enforce stops only what it should:
 - **Terminal.** `terminal_read` (allowed): one program from a short read-only list, no
   shell syntax, arguments the program cannot use to change state, and no credential
   name. `terminal_exec` (approval): every other command. The approval prompt shows the
-  command after forced Hermes redaction (control characters escaped). Commands longer
-  than 1,500 characters, or any command when the redactor is unavailable, are blocked
-  instead, with `reason_code: approval_display_unavailable`. A policy may deny or approve
+  command only when the forced Hermes redactor leaves it unchanged. Commands over
+  1,000 characters, non-printable or non-ASCII text, unavailable redaction, or an
+  explicit working directory that fails the same check with an absolute path are
+  blocked with `reason_code: approval_display_unavailable`. An omitted directory is
+  labeled as the unresolved Hermes session default. This is a preflight check,
+  not evidence that every approval client renders the whole request faithfully. A policy may deny or approve
   `terminal_exec`, never allow it. A command whose text names a credential file
   (`.env`, `auth.json`, `config.yaml`, `state.db`, `openclaw.json`, `.ssh/`, names
   containing secret/credential/token, ...) is blocked by
@@ -296,8 +299,9 @@ classifications so that enforce stops only what it should:
   encodings and indirection avoid it. The approval is the control; the check removes the
   obvious cases from what a person is asked to approve. The curl grammar also accepts `-m`.
 - **Writes.** `write_file`/`patch` are `file_write`. Allowed: the profile's `cache/scratch`,
-  and new files under `relay-approvals/pending/` (the approve-CODE queue; approval still
-  needs the person's code). Allowed: the profile's `skills/`, so skill self-editing keeps
+  and direct new-file `write_file` proposals under `relay-approvals/pending/` (the
+  approve-CODE queue; approval still needs the person's code). Existing entries,
+  nested paths and patches are refused. This preflight does not make creation atomic. Allowed: the profile's `skills/`, so skill self-editing keeps
   working (rule `allow-skill-self-edit`; replace it with an approval rule to gate it).
   Approval: the profile's `plugin-data/` and `cron/`. Approval: ordinary files outside
   Hermes homes. Every target of a multi-file patch must share one class. Governance,

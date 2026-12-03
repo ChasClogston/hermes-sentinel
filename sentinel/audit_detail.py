@@ -169,17 +169,17 @@ def detail_fields(tool_name, args, level: str, redactor=None, known=None) -> dic
     return fields
 
 
-# Approval prompts for unclassified terminal commands show the command after the same forced
-# redaction. A command that cannot be shown in full is not offered for approval at all.
-MAX_APPROVAL_COMMAND = 1500
+# Approval displays are not journal entries. Do not offer consent for a
+# substituted, split, or truncated command. The actual UI still needs its own
+# rendering and one-shot verification on the intended release.
+MAX_APPROVAL_COMMAND = 1000
 
 
 def approval_command(command, redactor=None):
-    """Redacted, escaped command text for an approval prompt, or None if it cannot be shown in full."""
-    if not isinstance(command, str) or not command.strip():
+    """Return an unchanged, bounded display line, or None."""
+    if (not isinstance(command, str) or not command.strip()
+            or len(command) > MAX_APPROVAL_COMMAND
+            or any(not 32 <= ord(ch) <= 126 for ch in command)):
         return None
     clean = _Gate(redactor if redactor is not None else _redactor()).text(command)
-    if clean is None:
-        return None
-    out = ''.join(c if 32 <= ord(c) != 127 else '\\x%02x' % ord(c) for c in clean)
-    return out if len(out) <= MAX_APPROVAL_COMMAND else None
+    return command if clean == command else None

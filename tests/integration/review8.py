@@ -20,7 +20,8 @@ audit_case = len(sys.argv)>2 and sys.argv[2]=='audit'
 policy = home/'policy.json'
 policy.write_text(json.dumps({'version':1,'rules':[
     {'id':'allow-files','effect':'allow','operations':['unknown'],'tools':['read_file','search_files','write_file','patch']},
-    {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']}]}))
+    {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']},
+    {'id':'approve-command','effect':'require_approval','operations':['terminal_exec'],'tools':['terminal']}]}))
 policy.chmod(0o600)
 config = home/'config.yaml'
 configuration = {'plugins':{'enabled':['sentinel-governance'],'entries':{'sentinel-governance':{
@@ -32,6 +33,7 @@ from hermes_cli.plugins import discover_plugins
 from model_tools import handle_function_call
 from tools.registry import registry
 from sentinel.audit import read_key, verify_control_event
+from sentinel import audit_detail
 discover_plugins()
 
 if audit_case:
@@ -92,12 +94,36 @@ with patch.object(registry,'dispatch',return_value='synthetic pass') as effect, 
     assert 'any operation' in str(approval.call_args)
     assert effect.call_count==4
 
+# Pinned Hermes dispatch forwards the prompt and unique approval key, and only
+# the allowed invocation reaches the dispatch spy. No command is executed.
+fixture = 'SYNTHETIC_APPROVAL_INPUT'
+def remove_fixture(value, **kwargs):
+    return value.replace(fixture, '[redacted]')
+
+with patch.object(audit_detail, '_redactor', return_value=remove_fixture), \
+     patch.object(registry, 'dispatch', return_value='synthetic terminal effect') as effect, \
+     patch('tools.approval.request_tool_approval', side_effect=[
+        {'approved': True}, {'approved': False, 'message': 'Synthetic denied'},
+     ]) as approval:
+    terminal = {'command': 'echo hello', 'workdir': str(home)}
+    assert handle_function_call('terminal', terminal) == 'synthetic terminal effect'
+    assert 'Synthetic denied' in str(handle_function_call('terminal', terminal))
+    assert 'blocked' in str(handle_function_call('terminal', {'command': 'echo ' + fixture})).lower()
+    assert effect.call_count == 1
+    assert approval.call_count == 2
+    first, second = approval.call_args_list
+    for record in (first, second):
+        assert record.args[0] == 'terminal'
+        assert 'echo hello' in record.args[1] and str(home) in record.args[1]
+    assert first.kwargs['rule_key'] != second.kwargs['rule_key']
+
 journal=home/'sentinel/audit.jsonl'
 rows=[json.loads(line) for line in journal.read_text().splitlines()]
 controls=[row for row in rows if row.get('event_type')=='mode_change']
 assert [row['requested_mode'] for row in controls]==['audit','enforce','invalid','enforce']
 assert all(row['enforcement_mode'] in ('enforce','invalid') and verify_control_event(row,read_key(home/'sentinel/audit.key')) for row in controls)
 assert 'PRIVATE_APPROVAL_CANARY' not in journal.read_text()
+assert fixture not in journal.read_text()
 
 from hermes_state import SessionDB
 db=SessionDB(home/'state.db'); db.create_session('synthetic','cli')
