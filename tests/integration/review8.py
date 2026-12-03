@@ -35,7 +35,7 @@ from hermes_cli.plugins import discover_plugins
 from model_tools import handle_function_call
 from tools.registry import registry
 from sentinel.audit import read_key, verify_control_event
-from sentinel import audit_detail
+from agent.redact import register_vault_redaction_value
 discover_plugins()
 
 if audit_case:
@@ -98,12 +98,10 @@ with patch.object(registry,'dispatch',return_value='synthetic pass') as effect, 
 
 # Pinned Hermes dispatch forwards the prompt and unique approval key, and only
 # the allowed invocation reaches the dispatch spy. No command is executed.
-fixture = 'SYNTHETIC_APPROVAL_INPUT'
-def remove_fixture(value, **kwargs):
-    return value.replace(fixture, '[redacted]')
+fixture = 'zq' + 'SYNTHETIC_APPROVAL_INPUT' * 2 + '93'
+register_vault_redaction_value(fixture)
 
-with patch.object(audit_detail, '_redactor', return_value=remove_fixture), \
-     patch.object(registry, 'dispatch', return_value='synthetic terminal effect') as effect, \
+with patch.object(registry, 'dispatch', return_value='synthetic terminal effect') as effect, \
      patch('tools.approval.request_tool_approval', side_effect=[
         {'approved': True}, {'approved': False, 'message': 'Synthetic denied'},
      ]) as approval:
@@ -113,7 +111,7 @@ with patch.object(audit_detail, '_redactor', return_value=remove_fixture), \
     assert 'blocked' in str(handle_function_call('terminal', {'command': 'echo ' + fixture})).lower()
     assert 'blocked' in str(handle_function_call('terminal', {**terminal, 'background': True})).lower()
     assert effect.call_count == 1
-    assert approval.call_count == 2
+    assert approval.call_count == 2, 'Only the two displayable foreground calls should prompt'
     first, second = approval.call_args_list
     for record in (first, second):
         assert record.args[0] == 'terminal'
