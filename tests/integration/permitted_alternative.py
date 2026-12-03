@@ -49,7 +49,8 @@ from model_tools import handle_function_call
 discover_plugins()
 with patch('tools.approval.request_tool_approval', return_value={
         'approved': False, 'message': 'Synthetic approval denied'}) as approval:
-    blocked = handle_function_call('terminal', {'command': 'echo PRIVATE_BLOCK_CANARY_487'},
+    # Naming a credential file is a hard block (v0.9.0: plain unclassified commands ask instead).
+    blocked = handle_function_call('terminal', {'command': 'sqlite3 state.db PRIVATE_BLOCK_CANARY_487'},
                                    task_id='permitted-alternative')
     assert 'alternative that complies with the policy and existing authorization' in str(blocked)
     assert 'PRIVATE_BLOCK_CANARY_487' not in str(blocked)
