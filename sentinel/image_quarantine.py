@@ -1,6 +1,7 @@
 """Draft local quarantine gate; not registered as a Hermes tool or hook."""
 from __future__ import annotations
 
+import re
 import stat
 import subprocess
 import tempfile
@@ -36,37 +37,71 @@ def _protected(path: Path, kind: Callable[[int], bool]) -> bool:
     return True
 
 
-def _trusted_scanner(executable: Path, database: Path) -> bool:
-    # Require a verified executable and published definitions; staging/update
-    # directories writable by the agent are not eligible.
-    if executable.name != "clamscan" or not _protected(executable, stat.S_ISREG):
-        return False
+def _cvd_sidecar(database_file: Path) -> str:
+    # The official CVD header stores the database version in its third field.
+    # This binds the allowlisted sidecar name only; ClamAV verifies the content.
+    with database_file.open("rb") as stream:
+        header = stream.read(512)
+    fields = header.split(b":", 3)
+    if len(header) != 512 or len(fields) != 4 or fields[0] != b"ClamAV-VDB":
+        raise ValueError("Invalid ClamAV database header")
+    if not re.fullmatch(rb"[1-9][0-9]{0,9}", fields[2]):
+        raise ValueError("Invalid ClamAV database version")
+    return f"{database_file.stem}-{fields[2].decode('ascii')}.cvd.sign"
+
+
+def _published_definitions(database: Path) -> bool:
     if not _protected(database, stat.S_ISDIR):
         return False
     try:
-        files = list(database.iterdir())
-        allowed = {f"{stem}.{ext}" for stem in ("main", "daily", "bytecode") for ext in ("cvd", "cld")}
-        stems = {path.stem for path in files}
-        return (
-            len(stems) == len(files)
-            and {"main", "daily"} <= stems
-            and all(path.name in allowed and _protected(path, stat.S_ISREG) for path in files)
-        )
-    except OSError:
+        files = {path.name: path for path in database.iterdir()}
+        expected = set()
+        for family in ("main", "daily", "bytecode"):
+            options = [files[name] for ext in ("cvd", "cld") if (name := f"{family}.{ext}") in files]
+            if not options and family == "bytecode":
+                continue
+            if len(options) != 1 or not _protected(options[0], stat.S_ISREG):
+                return False
+            definition = options[0]
+            expected.add(definition.name)
+            if definition.suffix == ".cvd":
+                sidecar = _cvd_sidecar(definition)
+                if sidecar not in files or not _protected(files[sidecar], stat.S_ISREG):
+                    return False
+                expected.add(sidecar)
+        return set(files) == expected
+    except (OSError, ValueError):
         return False
 
 
-def scan_local(data: bytes, executable: Path, database: Path, timeout: float = 20.0) -> ScanVerdict:
-    """Run the trusted standalone scanner, not an unverified local daemon."""
+def _trusted_scanner(executable: Path, database: Path, certs: Path) -> bool:
+    if executable.name != "clamscan" or not _protected(executable, stat.S_ISREG):
+        return False
+    if not _protected(certs, stat.S_ISDIR):
+        return False
+    try:
+        # The pinned vendor package ships just this CVD trust anchor.
+        if {p.name for p in certs.iterdir()} != {"clamav.crt"}:
+            return False
+    except OSError:
+        return False
+    return _protected(certs / "clamav.crt", stat.S_ISREG) and _published_definitions(database)
+
+
+def scan_local(
+    data: bytes, executable: Path, database: Path, certs: Path, timeout: float = 20.0,
+) -> ScanVerdict:
+    """Run a protected standalone scanner with published definitions and CA."""
     if not data or len(data) > MAX_BYTES or not 0 < timeout <= 30:
         return ScanVerdict.UNAVAILABLE
-    if not _trusted_scanner(executable, database):
+    if not _trusted_scanner(executable, database, certs):
         return ScanVerdict.UNAVAILABLE
     try:
         with tempfile.TemporaryDirectory(prefix="sentinel-scan-") as scratch:
             result = subprocess.run(
                 [
-                    str(executable), f"--database={database}", f"--tempdir={scratch}",
+                    str(executable), f"--database={database}", f"--cvdcertsdir={certs}",
+                    f"--tempdir={scratch}",
                     f"--fail-if-cvd-older-than={_MAX_SIGNATURE_AGE_DAYS}",
                     "--alert-exceeds-max=yes", "--scan-image=yes",
                     "--max-filesize=8M", "--max-scansize=32M",
