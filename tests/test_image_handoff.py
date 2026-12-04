@@ -149,6 +149,27 @@ class ImageHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inspected, [])
         self.assertEqual(consumed, [])
 
+    async def test_shutdown_after_worker_finishes_prevents_delivery(self):
+        runner = self.harness()
+        finished = runner._worker_done
+        close_tasks, consumed = [], []
+
+        def close_after_worker(fin):
+            finished(fin)
+            # Queue shutdown after the worker is removed but before the
+            # shielded await returns control to run().
+            close_tasks.append(asyncio.create_task(runner.close()))
+
+        runner._worker_done = close_after_worker
+        with self.assertRaisesRegex(QuarantineError, "^Image handoff unavailable$"):
+            await runner.run(lambda: [b"already scanned"], lambda _: ScanVerdict.CLEAN, consumed.append)
+
+        self.assertEqual(len(close_tasks), 1)
+        self.assertTrue(close_tasks[0].done())
+        await close_tasks[0]
+        self.assertEqual(runner._pending, {})
+        self.assertEqual(consumed, [])
+
     async def test_capacity_drops_fourth_before_worker_or_download(self):
         runner = self.harness()
         loop = asyncio.get_running_loop()

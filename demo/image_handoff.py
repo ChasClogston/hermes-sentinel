@@ -93,6 +93,10 @@ class ImageHandoffRehearsal:
         except TimeoutError:
             abandon.set()
             raise QuarantineError("Image handoff deadline expired") from None
+        # A finished worker may already have left _pending when close()
+        # marks requests abandoned. Shutdown still forbids delivery.
+        if self._closed:
+            raise QuarantineError("Image handoff unavailable")
         if abandon.is_set():
             raise QuarantineError("Image handoff abandoned")
         # The simulated cache/decoder sees bytes only here, on the awaiting
