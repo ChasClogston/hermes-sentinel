@@ -22,21 +22,42 @@ jobs:
       - name: Install pinned vendor package on disposable runner
         run: |
           set -euo pipefail
+          parent="$(PYTHONPATH="$PWD" python3 - <<'PY'
+          from pathlib import Path
+          import stat
+          import sys
+          from sentinel.image_quarantine import _protected
+          for name in ("/var/lib", "/usr/local/share", "/etc", "/"):
+              root = Path(name)
+              if _protected(root, stat.S_ISDIR):
+                  print(name)
+                  break
+              chain = ", ".join(f"{p}: uid={p.lstat().st_uid} mode={p.lstat().st_mode:o}"
+                                for p in (root, *root.parents))
+              print(f"Skipping untrusted publisher parent ({chain})", file=sys.stderr)
+          else:
+              sys.exit("No canonical root-controlled publisher parent on the runner")
+          PY
+          )"
+          protected="$(sudo mktemp -d "${parent%/}/sentinel-clamav-test.XXXXXXXX")"
+          sudo chmod 0755 "$protected"
+          printf 'SENTINEL_CLAMAV_TEST_ROOT=%s\n' "$protected" >> "$GITHUB_ENV"
           package="$RUNNER_TEMP/clamav.deb"
           curl -fLsS --max-time 90 -o "$package" \
             https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.linux.x86_64.deb
           printf '%s  %s\n' fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c "$package" | sha256sum -c -
           sudo dpkg -i "$package"
           sudo ldconfig
-          sudo install -d -o root -g root -m 0755 /opt/sentinel-clamav-test/bin
-          sudo install -o root -g root -m 0755 /usr/local/bin/clamscan /opt/sentinel-clamav-test/bin/clamscan
-          /opt/sentinel-clamav-test/bin/clamscan --version
+          sudo install -d -o root -g root -m 0755 "$protected/bin"
+          sudo install -o root -g root -m 0755 /usr/local/bin/clamscan "$protected/bin/clamscan"
+          "$protected/bin/clamscan" --version
       - name: Publish only verified official definitions and run one scan
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
           mkdir "$work/definitions"
-          certs=/opt/sentinel-clamav-test/certs
+          protected="$SENTINEL_CLAMAV_TEST_ROOT"
+          certs="$protected/certs"
           sudo install -d -o root -g root -m 0755 "$certs"
           sudo install -o root -g root -m 0644 /usr/local/etc/certs/clamav.crt "$certs/clamav.crt"
           cat > "$work/freshclam.conf" <<CONFIG
@@ -49,7 +70,7 @@ jobs:
           MaxAttempts 1
           CONFIG
           CVD_CERTS_DIR="$certs" timeout 220 /usr/local/bin/freshclam --config-file="$work/freshclam.conf"
-          published=/opt/sentinel-clamav-test/definitions
+          published="$protected/definitions"
           sudo install -d -o root -g root -m 0755 "$published"
           shopt -s nullglob
           for family in main daily bytecode; do
@@ -60,4 +81,4 @@ jobs:
             done
           done
           PYTHONPATH="$PWD" python3 tests/integration/protected_clamav.py \
-            /opt/sentinel-clamav-test/bin/clamscan "$published" "$certs"
+            "$protected/bin/clamscan" "$published" "$certs"
