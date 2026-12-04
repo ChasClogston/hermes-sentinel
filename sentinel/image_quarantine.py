@@ -1,13 +1,18 @@
 """Draft local quarantine gate; not registered as a Hermes tool or hook."""
 from __future__ import annotations
 
+import math
 import re
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
+from threading import Condition
 
 MAX_BYTES = 8 * 1024 * 1024
 _MAX_SIGNATURE_AGE_DAYS = 2
@@ -21,6 +26,59 @@ class ScanVerdict(Enum):
 
 class QuarantineError(ValueError):
     """Safe to surface without URL, payload, or scanner response."""
+
+
+class ScanQueue:
+    """One active quarantine operation and a small, time-limited FIFO.
+
+    A future runtime must place this before buffering and share a single queue
+    across its callers. This is not a host-wide or cross-process limit.
+    """
+
+    def __init__(self, max_waiting: int = 2, wait_seconds: float = 15.0) -> None:
+        if (type(max_waiting) is not int or not 0 <= max_waiting <= 2
+                or not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 15):
+            raise ValueError("Invalid quarantine queue limits")
+        self._max_waiting = max_waiting
+        self._wait_seconds = wait_seconds
+        self._condition = Condition()
+        self._active = False
+        self._waiting: deque[object] = deque()
+
+    @contextmanager
+    def admit(self) -> Iterator[None]:
+        with self._condition:
+            if self._active or self._waiting:
+                if len(self._waiting) >= self._max_waiting:
+                    raise QuarantineError("Image quarantine queue is full")
+                ticket = object()
+                self._waiting.append(ticket)
+                deadline = time.monotonic() + self._wait_seconds
+                claimed = False
+                try:
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise QuarantineError("Image quarantine queue wait expired")
+                        if not self._active and self._waiting[0] is ticket:
+                            self._waiting.popleft()
+                            claimed = True
+                            break
+                        self._condition.wait(timeout=remaining)
+                finally:
+                    if not claimed:
+                        self._waiting.remove(ticket)
+                        self._condition.notify_all()
+            self._active = True
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active = False
+                self._condition.notify_all()
+
+
+_SCAN_QUEUE = ScanQueue()
 
 
 def _protected(path: Path, kind: Callable[[int], bool]) -> bool:
@@ -133,8 +191,14 @@ def quarantine_image(
     chunks: Iterable[bytes],
     *,
     scan: Callable[[bytes], ScanVerdict],
+    queue: ScanQueue = _SCAN_QUEUE,
 ) -> bytes:
     """Release only a bounded, immutable snapshot with an explicit clean scan."""
+    with queue.admit():
+        return _quarantine_one(chunks, scan)
+
+
+def _quarantine_one(chunks: Iterable[bytes], scan: Callable[[bytes], ScanVerdict]) -> bytes:
     buffer = bytearray()
     try:
         for part in chunks:
