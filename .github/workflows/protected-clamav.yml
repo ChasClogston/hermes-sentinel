@@ -28,7 +28,9 @@ jobs:
           printf '%s  %s\n' fff17fb1f8917d1ea1308c9736dabe376077458aba000a5dadcce7193a8c538c "$package" | sha256sum -c -
           sudo dpkg -i "$package"
           sudo ldconfig
-          /usr/local/bin/clamscan --version
+          sudo install -d -o root -g root -m 0755 /opt/sentinel-clamav-test/bin
+          sudo install -o root -g root -m 0755 /usr/local/bin/clamscan /opt/sentinel-clamav-test/bin/clamscan
+          /opt/sentinel-clamav-test/bin/clamscan --version
       - name: Publish only verified official definitions and run one scan
         run: |
           set -euo pipefail
@@ -58,4 +60,4 @@ jobs:
             done
           done
           PYTHONPATH="$PWD" python3 tests/integration/protected_clamav.py \
-            /usr/local/bin/clamscan "$published" "$certs"
+            /opt/sentinel-clamav-test/bin/clamscan "$published" "$certs"
