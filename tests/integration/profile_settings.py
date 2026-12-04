@@ -61,6 +61,8 @@ with patch.object(registry, 'dispatch', return_value='synthetic effect') as exec
     assert execute.call_count == 2
     result = handle_function_call('write_file', {'path':str(outside/'out.txt'),'extra':'PRIVATE_ARGUMENT'})
     approval.assert_called_once()
+    presented = approval.call_args.args[1]
+    assert str(outside/'out.txt') in presented and 'PRIVATE_ARGUMENT' not in presented
     assert execute.call_count == 2
 
 events = [json.loads(line) for line in (home/'sentinel'/'audit.jsonl').read_text().splitlines()]

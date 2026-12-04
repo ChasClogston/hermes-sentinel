@@ -98,4 +98,8 @@ def evaluate(action: Action, policy: dict, audit_key: bytes) -> Decision:
     # Unknown network destination cannot be allowed by broad rules.
     if action.destination and category == "unknown":
         verdict, rule = "blocked", {"id": "invalid-destination"}
+    # Remote image fetches need one-shot target approval even under a legacy
+    # operator allow. Explicit denies and invalid destinations still win.
+    if action.operation == 'image_read' and action.destination and verdict == 'allowed':
+        verdict, rule = 'pending', {'id': 'require-remote-image-approval'}
     return Decision(verdict, rule["id"], "policy_decision", target_hmac(target, audit_key), action.operation, action.tool)

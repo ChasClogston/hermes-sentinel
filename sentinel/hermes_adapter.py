@@ -13,6 +13,7 @@ import shlex
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
+from .approval_preview import STRUCTURED_APPROVAL_TOOLS, structured_preview
 from .audit import append_event
 from .audit_detail import approval_command, detail_fields
 from .config import load_policy
@@ -43,8 +44,7 @@ _STRUCTURED_READS = {'read_file': 'file_read', 'search_files': 'file_search',
                      'web_search': 'web_read', 'web_extract': 'web_read'}
 _NAMED_OPERATIONS = {'write_file': 'file_write', 'patch': 'file_write', 'skill_view': 'skill_read'}
 # Whole-tool approvals: Sentinel does not show or approve arguments one by one.
-_WHOLE_TOOL = frozenset({'unknown', *_STRUCTURED_READS.values(), 'file_write', 'skill_read',
-                         'image_read', 'terminal_read'})
+_WHOLE_TOOL = frozenset({'unknown', 'skill_read', 'terminal_read'})
 # Read-only programs. Each validator sees the arguments after the program word; anything
 # it does not accept is classified as terminal_exec (approval), never as read-only.
 _READONLY = {
@@ -291,11 +291,16 @@ class SentinelHook:
             decision = evaluate(action, policy, audit_key)
             # An unclassified command is approvable only if the person can see all of it.
             # Otherwise it is recorded and enforced as a block, in both modes.
-            terminal_details = None
-            if decision.verdict == 'pending' and action.operation == 'terminal_exec':
-                terminal_details = _terminal_approval_details(args)
-                if terminal_details is None:
-                    decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
+            terminal_details = target_details = None
+            if decision.verdict == 'pending':
+                if action.operation == 'terminal_exec':
+                    terminal_details = _terminal_approval_details(args)
+                    if terminal_details is None:
+                        decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
+                elif tool_name in STRUCTURED_APPROVAL_TOOLS:
+                    target_details = structured_preview(tool_name, args, action)
+                    if target_details is None:
+                        decision = replace(decision, verdict='blocked', reason='approval_display_unavailable')
             event_id = secrets.token_hex(12)
             entry = {
                 'event_id': event_id,
@@ -347,6 +352,16 @@ class SentinelHook:
                             + terminal_details
                         ),
                     }
+                elif target_details is not None:
+                    return {
+                        'action': 'approve',
+                        'rule_key': f'sentinel:{event_id}',
+                        'message': (
+                            f'Sentinel Governance {tool_name} approval: policy={decision.rule_id}, event={event_id}.\n'
+                            'Approve this one invocation. Targets are shown; file or image contents are not previewed.\n'
+                            + target_details
+                        ),
+                    }
                 elif action.operation in _WHOLE_TOOL:
                     name = action.tool_name
                     label = name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', name) else '[redacted]'
@@ -375,8 +390,8 @@ class SentinelHook:
                 }
             if decision.reason == 'approval_display_unavailable':
                 return {'action': 'block', 'message': (
-                    f'Sentinel Governance blocked this command (event {event_id}): the command, workdir, '
-                    'or execution options did not pass the approval display check. '
+                    f'Sentinel Governance blocked this tool call (event {event_id}): its target or command '
+                    'details did not pass the approval display check. '
                     + _REFUSAL_GUIDANCE)}
             return {
                 'action': 'block',

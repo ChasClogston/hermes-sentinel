@@ -23,7 +23,8 @@ policy.write_text(json.dumps({'version':1,'rules':[
     {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']},
     {'id':'deny-credential-command','priority':90,'effect':'deny','operations':['terminal_exec'],
      'source_classes':['credential_file']},
-    {'id':'approve-command','effect':'require_approval','operations':['terminal_exec'],'tools':['terminal']}]}))
+    {'id':'approve-command','effect':'require_approval','operations':['terminal_exec'],'tools':['terminal']},
+    {'id':'legacy-image-allow','effect':'allow','operations':['image_read'],'tools':['vision_analyze']}]}))
 policy.chmod(0o600)
 config = home/'config.yaml'
 configuration = {'plugins':{'enabled':['sentinel-governance'],'entries':{'sentinel-governance':{
@@ -119,13 +120,25 @@ with patch.object(registry, 'dispatch', return_value='synthetic terminal effect'
         assert str(home) in record.args[1] and 'Timeout: 20 seconds' in record.args[1]
     assert first.kwargs['rule_key'] != second.kwargs['rule_key']
 
+# Run the real native approval handoff with the final tool effect intercepted.
+image_url = 'https://images.example.invalid/photo.png?variant=small'
+with patch.object(registry, 'dispatch', return_value='unexpected image effect') as effect, \
+     patch('tools.approval.request_tool_approval', return_value={
+         'approved': False, 'message': 'Synthetic image denied',
+     }) as approval:
+    result = handle_function_call('vision_analyze', {'image_url': image_url})
+    assert 'Synthetic image denied' in str(result), result
+    approval.assert_called_once()
+    assert image_url in approval.call_args.args[1]
+    effect.assert_not_called()
+
 journal=home/'sentinel/audit.jsonl'
 rows=[json.loads(line) for line in journal.read_text().splitlines()]
 controls=[row for row in rows if row.get('event_type')=='mode_change']
 assert [row['requested_mode'] for row in controls]==['audit','enforce','invalid','enforce']
 assert all(row['enforcement_mode'] in ('enforce','invalid') and verify_control_event(row,read_key(home/'sentinel/audit.key')) for row in controls)
 assert 'PRIVATE_APPROVAL_CANARY' not in journal.read_text()
-assert fixture not in journal.read_text()
+assert fixture not in journal.read_text() and image_url not in journal.read_text()
 
 from hermes_state import SessionDB
 db=SessionDB(home/'state.db'); db.create_session('synthetic','cli')

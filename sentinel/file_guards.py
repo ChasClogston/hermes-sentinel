@@ -26,7 +26,7 @@ def context(home=None, policy_path=None):
     return {'profile_home': str(home), 'policy_path': policy_path}
 
 
-def _paths(tool, args):
+def file_targets(tool, args):
     if not isinstance(args, dict):
         raise ValueError('invalid file arguments')
     paths = []
@@ -120,7 +120,7 @@ def file_access(tool, args, profile_home=None, policy_path=None):
         root = home.parent.parent if home.parent.name == 'profiles' else home
         state_roots = [home, root]
         scopes = []
-        for raw in _paths(tool, args):
+        for raw in file_targets(tool, args):
             if not isinstance(raw, str) or not raw or not raw.isprintable() or not Path(raw).is_absolute():
                 return 'ambiguous-file-target', None
             path = Path(raw)

@@ -89,8 +89,8 @@ rules:
     operations: [image_read]
     tools: [vision_analyze]
     source_classes: [workspace_file, inline_image]
-  - id: allow-external-image-fetch
-    effect: allow
+  - id: approve-external-image-fetch
+    effect: require_approval
     operations: [image_read]
     tools: [vision_analyze]
     destination_classes: [external_untrusted]

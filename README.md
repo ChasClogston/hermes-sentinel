@@ -94,7 +94,7 @@ rules:
 
 `tools` is an optional, nonempty list of exact, case-sensitive names (letters, digits, `_ . : -`, at most 160 characters). It narrows every rule to those tools; it has no wildcard or basename matching. An absent matcher retains prior matching behavior. Hard denies override all other rules; equal-priority approval beats allow. Invalid destinations remain blocked.
 
-An `allow` or `require_approval` for `unknown` requires a `tools` list and refuses `terminal` or `execute_code` (including case variants). Unclassified execution cannot receive a blind approval. Other whole-tool approvals explicitly authorize one invocation with arguments uninspected; they do not claim that an exact displayed request was reviewed. Each approval still has a fresh event key. Other named tools are an explicit operator trust decision: **the whole tool is allowed except for the built-in file protections below**. Other arguments and server capabilities are not inspected. Allowing `write_file` permits writes outside the protected paths when Hermes also permits them. A named MCP/plugin tool can do anything its server or implementation permits, including executing code under a different name. Sentinel's matcher does not attest to a tool's implementation or capabilities. Other Hermes and plugin checks still apply. The journal records a tool's real name only when Hermes's tool registry knows it and redaction leaves it unchanged (see **Audit schema**); arguments are not added at `basic` detail.
+An `allow` or `require_approval` for `unknown` requires a `tools` list and refuses `terminal` or `execute_code` (including case variants). Unclassified execution cannot receive a blind approval. Genuinely unclassified whole-tool approvals explicitly authorize one invocation with arguments uninspected; they do not claim that an exact displayed request was reviewed. Each approval still has a fresh event key. Other named tools are an explicit operator trust decision: **the whole tool is allowed except for the built-in file protections below**. Other arguments and server capabilities are not inspected. Allowing `write_file` permits writes outside the protected paths when Hermes also permits them. A named MCP/plugin tool can do anything its server or implementation permits, including executing code under a different name. Sentinel's matcher does not attest to a tool's implementation or capabilities. Other Hermes and plugin checks still apply. The journal records a tool's real name only when Hermes's tool registry knows it and redaction leaves it unchanged (see **Audit schema**); arguments are not added at `basic` detail.
 
 #### Built-in file protections and limits
 
@@ -310,10 +310,18 @@ classifications so that enforce stops only what it should:
   Hermes homes. Every target of a multi-file patch must share one class. Governance,
   credential and other Hermes-state protections still apply first.
 - **Named tools.** `skill_view` is allowed. `vision_analyze`: inline `data:` images,
-  external `https`/`http` images, scratch images and Hermes media caches (`cache/images`,
-  `cache/vision`, `cache/video(s)`, `cache/audio`, `cache/documents`) are allowed; images
-  on local or private network hosts and local files elsewhere need approval; Hermes
-  state and credential-named files are blocked.
+  scratch images and Hermes media caches (`cache/images`, `cache/vision`,
+  `cache/video(s)`, `cache/audio`, `cache/documents`) are allowed. All remote HTTP(S)
+  image requests, including private hosts, require one-shot approval even under a
+  legacy allow rule. Other local files need approval; protected Hermes state and
+  credential-named files are blocked.
+- **Structured approvals.** File reads and writes show their checked paths, patches
+  show all targets, file searches show the path and pattern, and web/image requests
+  show the submitted query or URLs. If a target cannot be displayed unchanged, is
+  sensitive under Hermes redaction, or exceeds the combined display budget, the
+  invocation is blocked instead. Write payloads and image bytes are not shown.
+  The prompt shows the requested URL, not later redirects or fetch behavior; this
+  is not a network sandbox or proof of rendering on every client.
 - **Search.** Filename-only search (`target: files`) may name a scratch folder. Content
   search still requires a named regular file, because a folder content search can read
   credential files inside it.

@@ -62,7 +62,7 @@ class NamedToolTests(unittest.TestCase):
             outside = Path(directory).resolve() / 'Desktop' / 'photo.png'
             for image, expected in (
                 ('data:image/png;base64,AAAA', ('allowed', 'allow-image-read')),
-                ('https://images.example/a.png', ('allowed', 'allow-external-image-fetch')),
+                ('https://images.example/a.png', ('pending', 'approve-external-image-fetch')),
                 ('http://100.64.0.1:9900/a.png', ('pending', 'approve-local-image-fetch')),
                 ('http://localhost/a.png', ('pending', 'approve-local-image-fetch')),
                 (str(home / 'cache' / 'scratch' / 'a.png'), ('allowed', 'allow-image-read')),

@@ -5,7 +5,7 @@ Enforce readiness (ISSUE-235). Not production-enabled; every installed home stay
 - Replay basis: the Claude-Studio audit journal replayed against PR #10 (head `276b4ab`) blocked all 564 terminal commands, 100 writes and 10 patches under enforce.
 - Terminal: `terminal_read` allow (short read-only list, validated arguments, no shell syntax, no credential name); `terminal_exec` approval only for a displayable literal command and foreground tool options; blocked if the display check fails (`approval_display_unavailable`) or when its text names a credential file under the bundled policy (`deny-terminal-credential-reference`). The loader refuses `allow` for `terminal_exec`. curl accepts `-m`.
 - Writes (`file_write`): scratch and direct new-file writes to `relay-approvals/pending/` allowed; `skills/` allowed (`allow-skill-self-edit`, matching the owner's keep-self-editing decision); `plugin-data/` and `cron/` approval; files outside Hermes homes approval; multi-target patches need one shared class.
-- `skill_view` allowed. `vision_analyze` classified by source (inline, external URL, local/private URL, scratch/media cache, other local file).
+- `skill_view` allowed. Remote `vision_analyze` URLs always require one-shot approval unless denied. Structured file, search, web and image approvals show their exact target inputs or block when the preview cannot show them unchanged. Payloads are not previewed.
 - Filename-only search may name a scratch folder; content search over folders stays refused.
 - `openclaw.json` is a credential file name (file tools and command text). Hermes-state blocks use `hermes-state-protected`.
 - Legacy `unknown` operator rules keep matching the five operations that used to be `unknown`. Replay counts the new operations.
