@@ -16,6 +16,12 @@ The future consumer must submit lazy input before buffering, cap task creation a
 
 Rehearsal tests cover successful byte-identical delivery, refusals, truncated downloads, a canceled download, a canceled active scan with a waiting request, a late verdict after the deadline, and admission overload. These are not substitutes for validating the actual Hermes handoff before every decoder, cache, and provider. In particular, the eventual transport and scanner must have their own I/O deadlines; canceling a caller alone does not force a blocking worker to exit. Cancellation cannot undo bytes already handed off.
 
+### Download deadline rehearsal
+
+`demo/download_deadline.py` runs only against injected synthetic streams and a fake scanner. It gives all attempts one monotonic deadline, removes each attempt's private staged file on exit, and hands only a completed download to the isolated scan rehearsal. Tests confirm that an expired or canceled download cannot reach the scanner or simulated decoder and that the next download can use the slot. This is not the existing Hermes downloader or a substitute for its URL, socket, and stream controls.
+
+A live integration should retain per-read timeouts and use one overall deadline across connection setup, redirects, reads, and retries. Verify that cancellation closes the actual response and removes staged data before making the slot available. The download deadline is separate from the scan's deadline.
+
 ## Scanner contract
 
 The adapter runs a fixed standalone ClamAV scan using the file bytes on standard input, not a daemon socket or a shell. Require canonical absolute root-controlled paths for the executable, published definitions and published ClamAV CA, with no symlinks or group/world-writable ancestors. Refresh with vendor FreshClam into an unpublished directory, then publish only the verified main, daily and optional bytecode definitions as immutable versioned snapshots. Preserve each CVD’s matching versioned detached signature; pass the protected vendor CA to the scanner. CLD incremental files come from the trusted updater, and the live update state (for example freshclam.dat) never goes in the published snapshot. This intentionally rejects a typical user-writable Homebrew prefix; evaluate a managed, isolated runtime instead. Run scans unprivileged; the malware scanner itself parses untrusted input and should be resource-limited and network-isolated. Use a trusted image, package, and definition update process. No cloud scanning fallback.
