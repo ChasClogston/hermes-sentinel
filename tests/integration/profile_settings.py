@@ -9,6 +9,8 @@ import time
 from unittest.mock import patch
 
 home = Path(os.environ['HERMES_HOME'])
+# Ordinary files live outside the Hermes home: since PR #10 the home itself is protected state.
+outside = home.resolve().parent / 'sentinel-settings-work'
 installed = home/'plugins'/'sentinel-governance'
 assert installed.is_dir()
 assert not (home/'sentinel'/'audit.jsonl').exists(), 'Use a fresh disposable home'
@@ -25,7 +27,8 @@ discover_plugins()
 
 with patch.object(registry, 'dispatch', return_value='synthetic effect') as execute, \
      patch('tools.approval.request_tool_approval') as approval:
-    result = handle_function_call('terminal', {'command':'echo PRIVATE_DEFAULT_DENY'})
+    # v0.9.0: terminal commands are classified, so an unlisted tool shows default deny.
+    result = handle_function_call('secret_request', {'note':'PRIVATE_DEFAULT_DENY'})
     assert 'blocked' in str(result).lower(), result
     execute.assert_not_called()
     approval.assert_not_called()
@@ -50,14 +53,16 @@ assert policy_path.read_bytes() == original_policy
 with patch.object(registry, 'dispatch', return_value='synthetic effect') as execute, \
      patch('tools.approval.request_tool_approval', return_value={'approved':False,'message':'Synthetic denied'}) as approval:
     for name in ('read_file','secret_request'):
-        assert handle_function_call(name, {'path':str(home.resolve()/'ordinary.txt'),'extra':'PRIVATE_ARGUMENT'}) == 'synthetic effect'
+        assert handle_function_call(name, {'path':str(outside/'ordinary.txt'),'extra':'PRIVATE_ARGUMENT'}) == 'synthetic effect'
     assert execute.call_count == 2
     approval.assert_not_called()
     result = handle_function_call('terminal', {'command':'echo PRIVATE_ARGUMENT'})
     assert 'blocked' in str(result).lower()
     assert execute.call_count == 2
-    result = handle_function_call('write_file', {'path':str(home.resolve()/'out.txt'),'extra':'PRIVATE_ARGUMENT'})
+    result = handle_function_call('write_file', {'path':str(outside/'out.txt'),'extra':'PRIVATE_ARGUMENT'})
     approval.assert_called_once()
+    presented = approval.call_args.args[1]
+    assert str(outside/'out.txt') in presented and 'PRIVATE_ARGUMENT' not in presented
     assert execute.call_count == 2
 
 events = [json.loads(line) for line in (home/'sentinel'/'audit.jsonl').read_text().splitlines()]
@@ -69,7 +74,7 @@ assert 'PRIVATE_' not in (home/'sentinel'/'audit.jsonl').read_text()
 from hermes_state import SessionDB
 db = SessionDB(home/'state.db'); db.create_session('synthetic', 'cli')
 db.append_message('synthetic', 'assistant', timestamp=time.time(), tool_calls=[
-    {'id':str(i),'type':'function','function':{'name':name,'arguments':json.dumps({'path':str(home.resolve()/'ordinary.txt')})}}
+    {'id':str(i),'type':'function','function':{'name':name,'arguments':json.dumps({'path':str(outside/'ordinary.txt')})}}
     for i,name in enumerate(('read_file','secret_request','terminal','write_file'))])
 db.close()
 run = subprocess.run([sys.executable,'-m','sentinel.cli','replay'],capture_output=True,text=True,timeout=10)

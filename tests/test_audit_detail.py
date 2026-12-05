@@ -133,6 +133,58 @@ class FieldUnitTests(unittest.TestCase):
         self.assertLessEqual(len(f['command_redacted']), audit_detail.MAX_DETAIL_CHARS)
         self.assertTrue(f['command_redacted'].endswith('…[truncated]'))
 
+    def test_approval_requires_unchanged_single_line(self):
+        self.assertEqual(audit_detail.approval_command("printf '%s' sample", fake_redactor),
+                         "printf '%s' sample")
+        for command in (f'echo {CANARY}', 'echo first\nsecond', 'echo café',
+                        'echo ' + 'a' * audit_detail.MAX_APPROVAL_COMMAND):
+            with self.subTest(command=command):
+                self.assertIsNone(audit_detail.approval_command(command, fake_redactor))
+
+    def test_terminal_approval_hides_rejected_inputs_and_uses_one_key_per_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve() / 'home'
+            home.mkdir()
+            journal = Path(directory) / 'audit.jsonl'
+            binding = ProfileSettings(home, 'enforce', 'settings', None, 'basic')
+            hook = SentinelHook('', str(journal), b'x' * 32, binding_resolver=lambda: binding)
+            with patch.object(audit_detail, '_redactor', return_value=fake_redactor):
+                first = hook('terminal', {'command': 'echo hello', 'workdir': str(home)})
+                second = hook('terminal', {'command': 'echo hello'})
+                rejected = hook('terminal', {'command': f'echo {CANARY}'})
+                rejected_path = hook('terminal', {'command': 'echo hello', 'workdir': f'/tmp/{CANARY}'})
+            self.assertEqual(first['action'], 'approve')
+            self.assertIn(str(home), first['message'])
+            self.assertIn('echo hello', first['message'])
+            self.assertIn('not resolved by Sentinel', second['message'])
+            self.assertNotEqual(first['rule_key'], second['rule_key'])
+            for result in (rejected, rejected_path):
+                self.assertEqual(result['action'], 'block')
+                self.assertNotIn(CANARY, result['message'])
+            data = journal.read_text()
+            self.assertNotIn(CANARY, data)
+            self.assertEqual(sum(json.loads(row)['reason_code'] == 'approval_display_unavailable'
+                                 for row in data.splitlines()), 2)
+
+    def test_approval_renders_literal_and_refuses_nonforeground_options(self):
+        from sentinel.hermes_adapter import _terminal_approval_details
+        command = r"printf '%s\n' hello"
+        with patch.object(audit_detail, '_redactor', return_value=fake_redactor), \
+             patch('sentinel.hermes_adapter._foreground_timeout_cap', return_value=600):
+            shown = _terminal_approval_details({'command': command, 'timeout': 20,
+                                               'background': False, 'workdir': ''})
+            self.assertTrue(shown.endswith('Command:\n' + command))
+            self.assertIn('Timeout: 20 seconds', shown)
+            self.assertIn('Hermes session default', shown)
+            for options in ({'background': True}, {'timeout': 601}, {'timeout': True},
+                            {'pty': True}, {'notify': True}, {'heartbeat': 60},
+                            {'persist_on_release': True}, {'notify_on_complete': True},
+                            {'watch_patterns': ['ready']}, {'unexpected': False}):
+                with self.subTest(options=options):
+                    self.assertIsNone(_terminal_approval_details({'command': command, **options}))
+        with patch('sentinel.hermes_adapter._foreground_timeout_cap', return_value=None):
+            self.assertIsNone(_terminal_approval_details({'command': command, 'timeout': 20}))
+
     def test_journal_schema(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'audit.jsonl'

@@ -40,3 +40,67 @@ rules:
     effect: require_approval
     operations: [network_request]
     destination_classes: [local_or_private]
+  # v0.9.0 (ISSUE-235): classifications so enforce mode does not stop normal agent work.
+  - id: deny-terminal-credential-reference
+    priority: 90
+    effect: deny
+    operations: [terminal_exec]
+    source_classes: [credential_file]
+  - id: allow-terminal-read
+    effect: allow
+    operations: [terminal_read]
+    tools: [terminal]
+  - id: approve-terminal-command
+    effect: require_approval
+    operations: [terminal_exec]
+    tools: [terminal]
+  - id: allow-workspace-write
+    effect: allow
+    operations: [file_write]
+    tools: [write_file, patch]
+    source_classes: [workspace_file, relay_queue]
+  - id: allow-skill-self-edit
+    effect: allow
+    operations: [file_write]
+    tools: [write_file, patch]
+    source_classes: [skill_file]
+  - id: approve-hermes-work-state-write
+    effect: require_approval
+    operations: [file_write]
+    tools: [write_file, patch]
+    source_classes: [hermes_work_state]
+  - id: approve-file-write
+    effect: require_approval
+    operations: [file_write]
+    tools: [write_file, patch]
+    source_classes: [unknown]
+  - id: allow-skill-view
+    effect: allow
+    operations: [skill_read]
+    tools: [skill_view]
+  - id: allow-scratch-file-search
+    priority: 10
+    effect: allow
+    operations: [file_search]
+    tools: [search_files]
+    source_classes: [workspace_file]
+  - id: allow-image-read
+    effect: allow
+    operations: [image_read]
+    tools: [vision_analyze]
+    source_classes: [workspace_file, inline_image]
+  - id: approve-external-image-fetch
+    effect: require_approval
+    operations: [image_read]
+    tools: [vision_analyze]
+    destination_classes: [external_untrusted]
+  - id: approve-local-image-fetch
+    effect: require_approval
+    operations: [image_read]
+    tools: [vision_analyze]
+    destination_classes: [local_or_private]
+  - id: approve-image-read
+    effect: require_approval
+    operations: [image_read]
+    tools: [vision_analyze]
+    source_classes: [unknown]

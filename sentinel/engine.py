@@ -8,6 +8,9 @@ import json
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+_FORMERLY_UNKNOWN = frozenset({'file_write', 'skill_read', 'image_read', 'terminal_read', 'terminal_exec'})
+
+
 @dataclass(frozen=True)
 class Action:
     tool: str
@@ -66,13 +69,16 @@ def evaluate(action: Action, policy: dict, audit_key: bytes) -> Decision:
     rules = policy.get("rules", [])
     matches = []
     legacy_read = action.operation in {'file_read', 'file_search', 'web_read'}
+    # Before v0.9.0 these normalized to 'unknown'; operator rules written for 'unknown' still apply.
+    legacy_unknown = action.operation in _FORMERLY_UNKNOWN
     for rule in rules:
         if 'tools' in rule and (action.tool_name or action.tool) not in rule['tools']:
             continue
         operations = rule.get("operations", [])
         if action.operation not in operations:
             # Existing named-tool policies covered these operations as unknown.
-            if not (legacy_read and 'unknown' in operations and rule.get('tools')):
+            if not ((legacy_read and 'unknown' in operations and rule.get('tools'))
+                    or (legacy_unknown and 'unknown' in operations)):
                 continue
         if "destination_classes" in rule and category not in rule["destination_classes"]:
             continue
@@ -92,4 +98,8 @@ def evaluate(action: Action, policy: dict, audit_key: bytes) -> Decision:
     # Unknown network destination cannot be allowed by broad rules.
     if action.destination and category == "unknown":
         verdict, rule = "blocked", {"id": "invalid-destination"}
+    # Remote image fetches need one-shot target approval even under a legacy
+    # operator allow. Explicit denies and invalid destinations still win.
+    if action.operation == 'image_read' and action.destination and verdict == 'allowed':
+        verdict, rule = 'pending', {'id': 'require-remote-image-approval'}
     return Decision(verdict, rule["id"], "policy_decision", target_hmac(target, audit_key), action.operation, action.tool)

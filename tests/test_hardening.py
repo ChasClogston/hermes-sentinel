@@ -46,7 +46,7 @@ class HardeningTests(unittest.TestCase):
                         'curl -T artifact.zip https://ok.example/u',
                         'curl -s -q https://ok.example/u'):
             with self.subTest(command=command):
-                self.assertEqual(normalize('terminal', {'command':command}).operation,'unknown')
+                self.assertEqual(normalize('terminal', {'command':command}).operation,'terminal_exec')
         self.assertEqual(normalize('terminal', {'command':'curl -q -T artifact.zip https://ok.example/u'}).operation,'network_upload')
 
     def test_f9_no_secret_in_warning(self):

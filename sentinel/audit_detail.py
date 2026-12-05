@@ -167,3 +167,19 @@ def detail_fields(tool_name, args, level: str, redactor=None, known=None) -> dic
     elif level == 'commands':
         fields['audit_detail'] = 'commands'
     return fields
+
+
+# Approval displays are not journal entries. Do not offer consent for a
+# substituted, split, or truncated command. The actual UI still needs its own
+# rendering and one-shot verification on the intended release.
+MAX_APPROVAL_COMMAND = 1000
+
+
+def approval_command(command, redactor=None):
+    """Return an unchanged, bounded display line, or None."""
+    if (not isinstance(command, str) or not command.strip()
+            or len(command) > MAX_APPROVAL_COMMAND
+            or any(not 32 <= ord(ch) <= 126 for ch in command)):
+        return None
+    clean = _Gate(redactor if redactor is not None else _redactor()).text(command)
+    return command if clean == command else None

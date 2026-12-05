@@ -1,0 +1,36 @@
+# Draft: local image quarantine
+
+This is a component, not a registered or deployed Hermes integration. Sentinel's pre-tool hook sees the URL and authorization decision, not the downloaded bytes. Existing remote-image approvals and Hermes URL protections are unchanged. Do not enable a broad private-network exception for this component.
+
+A runtime integration must pass a bounded download stream into the gate before any image decoder or model sees it. The gate quarantines the bytes in memory (hard cap 8 MiB) and releases only the exact immutable snapshot after an explicit clean verdict. Detection, malformed reply, download error, timeout, scanner unavailability and empty or oversized files never release. The quarantine itself writes no image file; the local scanner can use a private temporary directory. This gate is not a network sandbox or a format validator. The caller must control destination, time and concurrency, and apply its bounded raster decoder to the released snapshot. Start with JPEG and PNG and preserve existing pixel limits.
+
+## Queue and resource limits
+
+The default process-wide queue allows one active operation and at most two FIFO waiters, each for up to 15 seconds. Admission happens before consuming the input iterator so excess or expired requests do not stage any bytes or call the scanner. An active slot is held until the stream and scan finish or fail. The waiting cutoff is separate from the ClamAV subprocess timeout. No scan, queue or download error releases image bytes.
+
+The future consumer must submit lazy input before buffering, cap task creation and download duration, and run this blocking gate off the async event loop. Share one queue for all relevant work in that process; multi-process Hermes needs a single shared scanner worker or an independently enforced host-wide limit. With a caller cancellation, do not deliver any result from the canceled request and do not start another scan until the active scanner exits. The standalone queue is not a runtime integration.
+
+## Simulated handoff
+
+`demo/image_handoff.py` rehearses the boundary using synthetic streams, a fake scan verdict and a fake cache/decoder. It performs no network or Hermes calls. It checks capacity before starting a worker, starts the lazy stream only after the shared gate admits it, and delivers bytes only on the still-live awaiting task after a clean result. A canceled or expired caller marks the request abandoned and cannot publish a late clean result. Shutdown also discards a clean result that has not yet been delivered, even if its worker has already exited. A blocked worker retains its slot until it actually exits, so cancellation cannot multiply simultaneous work. The synthetic stream is closed when the worker exits.
+
+Rehearsal tests cover successful byte-identical delivery, refusals, truncated downloads, a canceled download, a canceled active scan with a waiting request, a late verdict after the deadline, and admission overload. These are not substitutes for validating the actual Hermes handoff before every decoder, cache, and provider. In particular, the eventual transport and scanner must have their own I/O deadlines; canceling a caller alone does not force a blocking worker to exit. Cancellation cannot undo bytes already handed off.
+
+### Download deadline rehearsal
+
+`demo/download_deadline.py` runs only against injected synthetic streams and a fake scanner. It gives all attempts one monotonic deadline, removes each attempt's private staged file on exit, and hands only a completed download to the isolated scan rehearsal. Tests confirm that an expired or canceled download cannot reach the scanner or simulated decoder and that the next download can use the slot. This is not the existing Hermes downloader or a substitute for its URL, socket, and stream controls.
+
+A live integration should retain per-read timeouts and use one overall deadline across connection setup, redirects, reads, and retries. Verify that cancellation closes the actual response and removes staged data before making the slot available. The download deadline is separate from the scan's deadline.
+
+## Scanner contract
+
+The adapter runs a fixed standalone ClamAV scan using the file bytes on standard input, not a daemon socket or a shell. Require canonical absolute root-controlled paths for the executable, published definitions and published ClamAV CA, with no symlinks or group/world-writable ancestors. Refresh with vendor FreshClam into an unpublished directory, then publish only the verified main, daily and optional bytecode definitions as immutable versioned snapshots. Preserve each CVD’s matching versioned detached signature; pass the protected vendor CA to the scanner. CLD incremental files come from the trusted updater, and the live update state (for example freshclam.dat) never goes in the published snapshot. This intentionally rejects a typical user-writable Homebrew prefix; evaluate a managed, isolated runtime instead. Run scans unprivileged; the malware scanner itself parses untrusted input and should be resource-limited and network-isolated. Use a trusted image, package, and definition update process. No cloud scanning fallback.
+
+The process must accept ClamAV's two-day definition freshness check, enable image scanning and alert on configured size/recursion limits. Its file limit matches the 8 MiB gate and its aggregate scan limit is 32 MiB. Release requires exit zero and precisely the clean verdict without warnings or errors. A clean result is not proof of safety. Bitdefender may remain a host layer; its automated per-file verdict has not been verified. The protected validation workflow uses only a disposable Linux runner and a generated PNG; it does not configure a target or connect this component to Hermes. Protect the managed executable and database filesystem from the agent, run a current scanner with vendor-supported definitions, and confirm both real clean and refusal behavior on the intended platform before activation.
+
+## Integration and policy gates
+
+- Introduce a supported pre-consumption Hermes handoff. Test it first on URL-based image downloads, then inventory and explicitly migrate other Hermes-managed files (video, messaging attachments and binary tool output). Uncovered paths must be identified and must not be advertised as protected. Add per-type size limits before expanding coverage.
+- A general-purpose shell with unrestricted network access is not covered. A future shell rollout would need enforced network isolation and a dedicated download path through quarantine. Checking command names or watching output folders cannot guarantee coverage. Gate existing non-shell inputs that need processing separately from any shell decision.
+- Verify one clean, rejected, timeout, and scanner-unavailable case in the actual runtime before any decoding, preview, forwarding, or final file placement. Test with benign fixtures and synthetic verdicts. Confirm both macOS and Linux support independently.
+- Any preapproved device exception stays off until the actual connected destination can be restricted and unapproved redirects refused without relaxing existing network controls. Approval is separate from file screening.

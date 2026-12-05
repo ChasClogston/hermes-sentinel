@@ -6,9 +6,11 @@ import re
 _TOP = {'version', 'defaults', 'rules'}
 _DEFAULTS = {'unknown_action', 'unknown_destination'}
 _RULE = {'id','priority','effect','operations','destination_classes','source_classes','tools'}
-_OPERATIONS = {'network_upload','network_request','test_execution','file_read','file_search','web_read','unknown'}
+_OPERATIONS = {'network_upload','network_request','test_execution','file_read','file_search','web_read',
+               'file_write','skill_read','image_read','terminal_read','terminal_exec','unknown'}
 _DESTINATIONS = {'external_untrusted','local_or_private','none','unknown'}
-_SOURCES = {'credential_file','private_key','workspace_file','none','unknown'}
+_SOURCES = {'credential_file','private_key','workspace_file','inline_image','relay_queue',
+            'hermes_work_state','skill_file','none','unknown'}
 
 
 def _string_list(value, valid):
@@ -55,6 +57,9 @@ def validate_policy(policy) -> dict:
         if rule['effect'] in {'allow', 'require_approval'} and 'unknown' in rule['operations']:
             if not tools or any(tool.lower() in {'terminal', 'execute_code'} for tool in tools):
                 raise ValueError('Sentinel unknown allow/approval requires named non-execution tools')
+        if rule['effect'] == 'allow' and 'terminal_exec' in rule['operations']:
+            # Unclassified commands may be approved one at a time, never allowed silently.
+            raise ValueError('Sentinel terminal_exec cannot be allowed; use require_approval or deny')
         for key,allowed in (('destination_classes',_DESTINATIONS),('source_classes',_SOURCES)):
             if key in rule and not _string_list(rule[key],allowed):
                 raise ValueError('invalid Sentinel policy classification')

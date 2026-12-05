@@ -38,8 +38,9 @@ before = hashlib.sha256(path.read_bytes()).digest()
 result = subprocess.run([sys.executable, '-m', 'sentinel.cli', 'replay', '--days', '14'],
                         capture_output=True, text=True, timeout=10)
 assert result.returncode == 0, result.stderr
-for expected in ('Allowed: 0', 'Approval candidates: 2', 'Blocked: 2',
-                 'Of those, unclassified: 1', 'Selected retained history scanned.'):
+# v0.9.0: 'echo' is an unclassified command (approval candidate), no longer default-deny.
+for expected in ('Allowed: 0', 'Approval candidates: 3', 'Blocked: 1',
+                 'Of those, unclassified: 0', 'Selected retained history scanned.'):
     assert expected in result.stdout, result.stdout
 for private in ('REPLAY_PRIVATE_CANARY_487', 'pytest', '.env', 'example.invalid', str(home)):
     assert private not in result.stdout + result.stderr

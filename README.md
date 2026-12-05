@@ -54,7 +54,7 @@ Test enforcement only in this disposable profile:
 export SENTINEL_GOVERNANCE_MODE=enforce
 ```
 
-**Enforcement is deliberately restrictive:** recognized test commands require Hermes approval and the prompt displays their allowlisted command label, obvious credential file transfers are blocked, a recognized external transfer requests Hermes native approval, and all other unrecognized operations are blocked. This default policy is unsuitable for ordinary daily use.
+**Enforcement under the bundled policy (v0.9.0):** read-only commands (`pwd`, `ls`, `date`, `whoami`, `uname`, `hostname`, `which`, `cd`, `df`, in their non-setting forms) run; recognized test commands require approval with their allowlisted label; obvious credential file transfers are blocked; a recognized external transfer requests approval; every other terminal command requests one-at-a-time approval and the prompt shows the command only if it passes the unchanged-display check. A command that names a credential file or cannot be displayed unchanged is blocked. Unknown tools are still blocked. Expect frequent prompts: roll enforce out one profile at a time, keep cron-driven and messaging-only profiles in audit, and use `mode: audit` as the one-step return. See **Enforce readiness (v0.9.0)**.
 
 ## Profile settings (v0.7.0)
 
@@ -94,7 +94,7 @@ rules:
 
 `tools` is an optional, nonempty list of exact, case-sensitive names (letters, digits, `_ . : -`, at most 160 characters). It narrows every rule to those tools; it has no wildcard or basename matching. An absent matcher retains prior matching behavior. Hard denies override all other rules; equal-priority approval beats allow. Invalid destinations remain blocked.
 
-An `allow` or `require_approval` for `unknown` requires a `tools` list and refuses `terminal` or `execute_code` (including case variants). Unclassified execution cannot receive a blind approval. Other whole-tool approvals explicitly authorize one invocation with arguments uninspected; they do not claim that an exact displayed request was reviewed. Each approval still has a fresh event key. Other named tools are an explicit operator trust decision: **the whole tool is allowed except for the built-in file protections below**. Other arguments and server capabilities are not inspected. Allowing `write_file` permits writes outside the protected paths when Hermes also permits them. A named MCP/plugin tool can do anything its server or implementation permits, including executing code under a different name. Sentinel's matcher does not attest to a tool's implementation or capabilities. Other Hermes and plugin checks still apply. The journal records a tool's real name only when Hermes's tool registry knows it and redaction leaves it unchanged (see **Audit schema**); arguments are not added at `basic` detail.
+An `allow` or `require_approval` for `unknown` requires a `tools` list and refuses `terminal` or `execute_code` (including case variants). Unclassified execution cannot receive a blind approval. Genuinely unclassified whole-tool approvals explicitly authorize one invocation with arguments uninspected; they do not claim that an exact displayed request was reviewed. Each approval still has a fresh event key. Other named tools are an explicit operator trust decision: **the whole tool is allowed except for the built-in file protections below**. Other arguments and server capabilities are not inspected. Allowing `write_file` permits writes outside the protected paths when Hermes also permits them. A named MCP/plugin tool can do anything its server or implementation permits, including executing code under a different name. Sentinel's matcher does not attest to a tool's implementation or capabilities. Other Hermes and plugin checks still apply. The journal records a tool's real name only when Hermes's tool registry knows it and redaction leaves it unchanged (see **Audit schema**); arguments are not added at `basic` detail.
 
 #### Built-in file protections and limits
 
@@ -276,3 +276,59 @@ The curl classifier accepts a bounded set of display and timeout flags with
 `-q` first. Redirects and file output remain outside that classification.
 Tool names remain subject to registry verification and redaction. The
 `tool_name_status` field identifies missing or withheld names.
+
+### Enforce readiness (v0.9.0)
+
+A replay of a real audit journal against v0.8.x rules showed that enforce mode would
+block every terminal command, write and patch that agents made. v0.9.0 adds
+classifications so that enforce stops only what it should:
+
+- **Terminal.** `terminal_read` (allowed): one program from a short read-only list, no
+  shell syntax, arguments the program cannot use to change state, and no credential
+  name. `terminal_exec` (approval): every other command. The approval prompt shows the
+  command only when the forced Hermes redactor leaves it unchanged. Commands over
+  1,000 characters, non-printable or non-ASCII text, unavailable redaction, or an
+  explicit working directory that fails the same check with an absolute path are
+  blocked with `reason_code: approval_display_unavailable`. An omitted directory is
+  labeled as the unresolved Hermes session default. The request displays the
+  timeout and does not offer approval for background, persistent, unknown or
+  other nondefault execution options. Explicit timeouts must fit the live Hermes
+  foreground limit. This is a preflight check,
+  not evidence that every approval client renders the whole request faithfully. A policy may deny or approve
+  `terminal_exec`, never allow it. A command whose text names a credential file
+  (`.env`, `auth.json`, `config.yaml`, `state.db`, `openclaw.json`, `.ssh/`, names
+  containing secret/credential/token, ...) is blocked under the bundled policy by
+  `deny-terminal-credential-reference`. That check reads only the command text: variables,
+  encodings and indirection avoid it. The approval is the control; the check removes the
+  obvious cases from what a person is asked to approve. The curl grammar also accepts `-m`.
+- **Writes.** `write_file`/`patch` are `file_write`. Allowed: the profile's `cache/scratch`,
+  and direct new-file `write_file` proposals under `relay-approvals/pending/` (the
+  approve-CODE queue; approval still needs the person's code). Existing entries,
+  nested paths and patches are refused. This preflight does not make creation atomic. Allowed: the profile's `skills/`, so skill self-editing keeps
+  working (rule `allow-skill-self-edit`; replace it with an approval rule to gate it).
+  Approval: the profile's `plugin-data/` and `cron/`. Approval: ordinary files outside
+  Hermes homes. Every target of a multi-file patch must share one class. Governance,
+  credential and other Hermes-state protections still apply first.
+- **Named tools.** `skill_view` is allowed. `vision_analyze`: inline `data:` images,
+  scratch images and Hermes media caches (`cache/images`, `cache/vision`,
+  `cache/video(s)`, `cache/audio`, `cache/documents`) are allowed. All remote HTTP(S)
+  image requests, including private hosts, require one-shot approval even under a
+  legacy allow rule. Other local files need approval; protected Hermes state and
+  credential-named files are blocked.
+- **Structured approvals.** File reads and writes show their checked paths, patches
+  show all targets, file searches show the path and pattern, and web/image requests
+  show the submitted query or URLs. If a target cannot be displayed unchanged, is
+  sensitive under Hermes redaction, or exceeds the combined display budget, the
+  invocation is blocked instead. Write payloads and image bytes are not shown.
+  The prompt shows the requested URL, not later redirects or fetch behavior; this
+  is not a network sandbox or proof of rendering on every client.
+- **Search.** Filename-only search (`target: files`) may name a scratch folder. Content
+  search still requires a named regular file, because a folder content search can read
+  credential files inside it.
+- **Labels.** Blocks for Hermes state that is not credential-shaped (logs, sessions,
+  memories, `gateway_state.json`, `plugin-data` reads, ...) now use `hermes-state-protected`
+  instead of `credential-file-protected`.
+- **Compatibility.** Operator rules written for `unknown` with a tools list still match
+  the operations that used to be `unknown` (`file_write`, `skill_read`, `image_read`,
+  `terminal_read`, `terminal_exec`). A custom policy does not inherit the bundled
+  read-only allow.

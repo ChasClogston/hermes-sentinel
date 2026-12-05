@@ -20,7 +20,11 @@ audit_case = len(sys.argv)>2 and sys.argv[2]=='audit'
 policy = home/'policy.json'
 policy.write_text(json.dumps({'version':1,'rules':[
     {'id':'allow-files','effect':'allow','operations':['unknown'],'tools':['read_file','search_files','write_file','patch']},
-    {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']}]}))
+    {'id':'approve-secret','effect':'require_approval','operations':['unknown'],'tools':['secret_request']},
+    {'id':'deny-credential-command','priority':90,'effect':'deny','operations':['terminal_exec'],
+     'source_classes':['credential_file']},
+    {'id':'approve-command','effect':'require_approval','operations':['terminal_exec'],'tools':['terminal']},
+    {'id':'legacy-image-allow','effect':'allow','operations':['image_read'],'tools':['vision_analyze']}]}))
 policy.chmod(0o600)
 config = home/'config.yaml'
 configuration = {'plugins':{'enabled':['sentinel-governance'],'entries':{'sentinel-governance':{
@@ -32,6 +36,7 @@ from hermes_cli.plugins import discover_plugins
 from model_tools import handle_function_call
 from tools.registry import registry
 from sentinel.audit import read_key, verify_control_event
+from agent.redact import register_vault_redaction_value
 discover_plugins()
 
 if audit_case:
@@ -76,15 +81,15 @@ with patch.object(registry,'dispatch',return_value='synthetic pass') as effect, 
     approval.assert_not_called()
     # Operator-side config edits, not tool effects, reproduce loss/downgrade.
     config.write_text('')
-    assert 'blocked' in str(handle_function_call('terminal',{'command':'echo SYNTHETIC_ONLY'})).lower()
+    assert 'blocked' in str(handle_function_call('terminal',{'command':'sqlite3 state.db SYNTHETIC_ONLY'})).lower()
     config.write_text(json.dumps({'plugins':{'enabled':['sentinel-governance']}}))
-    assert 'blocked' in str(handle_function_call('terminal',{'command':'echo SYNTHETIC_ONLY'})).lower()
+    assert 'blocked' in str(handle_function_call('terminal',{'command':'sqlite3 state.db SYNTHETIC_ONLY'})).lower()
     config.write_text(json.dumps(configuration))
-    assert 'blocked' in str(handle_function_call('terminal',{'command':'echo SYNTHETIC_ONLY'})).lower()
+    assert 'blocked' in str(handle_function_call('terminal',{'command':'sqlite3 state.db SYNTHETIC_ONLY'})).lower()
     invalid=json.loads(json.dumps(configuration))
     invalid['plugins']['entries']['sentinel-governance']['settings']['mode']='invalid'
     config.write_text(json.dumps(invalid))
-    assert 'blocked' in str(handle_function_call('terminal',{'command':'echo SYNTHETIC_ONLY'})).lower()
+    assert 'blocked' in str(handle_function_call('terminal',{'command':'sqlite3 state.db SYNTHETIC_ONLY'})).lower()
     config.write_text(json.dumps(configuration))
     handle_function_call('secret_request',{'name':'PRIVATE_APPROVAL_CANARY'})
     approval.assert_called_once()
@@ -92,12 +97,48 @@ with patch.object(registry,'dispatch',return_value='synthetic pass') as effect, 
     assert 'any operation' in str(approval.call_args)
     assert effect.call_count==4
 
+# Pinned Hermes dispatch forwards the prompt and unique approval key, and only
+# the allowed invocation reaches the dispatch spy. No command is executed.
+fixture = 'zq' + 'SYNTHETIC_APPROVAL_INPUT' * 2 + '93'
+register_vault_redaction_value(fixture)
+
+with patch.object(registry, 'dispatch', return_value='synthetic terminal effect') as effect, \
+     patch('tools.approval.request_tool_approval', side_effect=[
+        {'approved': True}, {'approved': False, 'message': 'Synthetic denied'},
+     ]) as approval:
+    terminal = {'command': 'echo hello', 'workdir': str(home), 'timeout': 20}
+    assert handle_function_call('terminal', terminal) == 'synthetic terminal effect'
+    assert 'Synthetic denied' in str(handle_function_call('terminal', terminal))
+    assert 'blocked' in str(handle_function_call('terminal', {'command': 'echo ' + fixture})).lower()
+    assert 'blocked' in str(handle_function_call('terminal', {**terminal, 'background': True})).lower()
+    assert effect.call_count == 1
+    assert approval.call_count == 2, 'Only the two displayable foreground calls should prompt'
+    first, second = approval.call_args_list
+    for record in (first, second):
+        assert record.args[0] == 'terminal'
+        assert record.args[1].endswith('Command:\necho hello')
+        assert str(home) in record.args[1] and 'Timeout: 20 seconds' in record.args[1]
+    assert first.kwargs['rule_key'] != second.kwargs['rule_key']
+
+# Run the real native approval handoff with the final tool effect intercepted.
+image_url = 'https://images.example.invalid/photo.png?variant=small'
+with patch.object(registry, 'dispatch', return_value='unexpected image effect') as effect, \
+     patch('tools.approval.request_tool_approval', return_value={
+         'approved': False, 'message': 'Synthetic image denied',
+     }) as approval:
+    result = handle_function_call('vision_analyze', {'image_url': image_url})
+    assert 'Synthetic image denied' in str(result), result
+    approval.assert_called_once()
+    assert image_url in approval.call_args.args[1]
+    effect.assert_not_called()
+
 journal=home/'sentinel/audit.jsonl'
 rows=[json.loads(line) for line in journal.read_text().splitlines()]
 controls=[row for row in rows if row.get('event_type')=='mode_change']
 assert [row['requested_mode'] for row in controls]==['audit','enforce','invalid','enforce']
 assert all(row['enforcement_mode'] in ('enforce','invalid') and verify_control_event(row,read_key(home/'sentinel/audit.key')) for row in controls)
 assert 'PRIVATE_APPROVAL_CANARY' not in journal.read_text()
+assert fixture not in journal.read_text() and image_url not in journal.read_text()
 
 from hermes_state import SessionDB
 db=SessionDB(home/'state.db'); db.create_session('synthetic','cli')
