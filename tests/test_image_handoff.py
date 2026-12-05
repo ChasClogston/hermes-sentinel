@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import unittest
+from unittest.mock import patch
 
 from demo.image_handoff import ImageHandoffRehearsal
 from sentinel.image_quarantine import QuarantineError, ScanVerdict
@@ -151,23 +152,32 @@ class ImageHandoffTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_shutdown_after_worker_finishes_prevents_delivery(self):
         runner = self.harness()
-        finished = runner._worker_done
-        close_tasks, consumed = [], []
+        worker_done = asyncio.Event()
+        original_worker_done = runner._worker_done
+        original_shield = asyncio.shield
+        consumed = []
 
-        def close_after_worker(fin):
-            finished(fin)
-            # Queue shutdown after the worker is removed but before the
-            # shielded await returns control to run().
-            close_tasks.append(asyncio.create_task(runner.close()))
+        def mark_worker_done(future):
+            original_worker_done(future)
+            worker_done.set()
 
-        runner._worker_done = close_after_worker
-        with self.assertRaisesRegex(QuarantineError, "^Image handoff unavailable$"):
-            await runner.run(lambda: [b"already scanned"], lambda _: ScanVerdict.CLEAN, consumed.append)
+        async def await_worker_then_close(worker):
+            self.assertIn(worker, runner._pending)
+            approved = await original_shield(worker)
+            await worker_done.wait()
+            self.assertEqual(runner._pending, {})
+            self.assertEqual(approved, b"already scanned")
+            # Finish shutdown before releasing the clean result to run().
+            await runner.close()
+            return approved
 
-        self.assertEqual(len(close_tasks), 1)
-        self.assertTrue(close_tasks[0].done())
-        await close_tasks[0]
-        self.assertEqual(runner._pending, {})
+        runner._worker_done = mark_worker_done
+        with patch("demo.image_handoff.asyncio", wraps=asyncio) as handoff_asyncio:
+            handoff_asyncio.shield.side_effect = await_worker_then_close
+            with self.assertRaisesRegex(QuarantineError, "^Image handoff unavailable$"):
+                await runner.run(lambda: [b"already scanned"], lambda _: ScanVerdict.CLEAN, consumed.append)
+            handoff_asyncio.shield.assert_called_once()
+
         self.assertEqual(consumed, [])
 
     async def test_capacity_drops_fourth_before_worker_or_download(self):
