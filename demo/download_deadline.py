@@ -14,6 +14,10 @@ class RetryableFixtureError(Exception):
     """The synthetic transport modeled a recoverable interruption."""
 
 
+class _DownloadRefusal(QuarantineError):
+    """A rehearsal-generated error with an already safe message."""
+
+
 class DownloadDeadlineRehearsal:
     """One isolated slot, shared by download staging and the synthetic handoff."""
 
@@ -42,7 +46,7 @@ class DownloadDeadlineRehearsal:
         payload = None
         try:
             async with budget:
-                for attempt in range(2):
+                for _ in range(2):
                     if loop.time() >= deadline:
                         raise TimeoutError
                     # Use a separate, private staging directory per attempt.
@@ -56,19 +60,27 @@ class DownloadDeadlineRehearsal:
                                     async for chunk in chunks:
                                         total += len(chunk)
                                         if total > _MAX_BYTES:
-                                            raise QuarantineError("Image exceeds rehearsal byte cap")
+                                            raise _DownloadRefusal("Image exceeds rehearsal byte cap")
                                         handle.write(chunk)
                             if loop.time() >= deadline:
                                 raise TimeoutError
                             payload = partial.read_bytes()
                         except RetryableFixtureError:
-                            if attempt == 1:
-                                raise QuarantineError("Image download did not complete") from None
                             continue
                     break
+                else:
+                    raise _DownloadRefusal("Image download did not complete")
             if budget.expired() or loop.time() >= deadline:
                 raise TimeoutError
         except TimeoutError:
-            raise QuarantineError("Image download deadline expired") from None
-        assert payload is not None
-        return payload
+            message = "Image download deadline expired"
+        except _DownloadRefusal:
+            raise
+        except Exception:
+            # Do not expose exception text or chain details from a source.
+            # CancelledError is not an Exception and still propagates.
+            message = "Image download did not complete"
+        else:
+            assert payload is not None
+            return payload
+        raise QuarantineError(message)

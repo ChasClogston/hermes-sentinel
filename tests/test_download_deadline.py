@@ -126,3 +126,31 @@ class DownloadDeadlineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inspected, [b"next synthetic image"])
         self.assertEqual(delivered, inspected)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    async def test_unexpected_errors_do_not_publish_source_details(self):
+        rehearsal = self.rehearsal()
+        marker = "synthetic request detail, not for the caller"
+
+        for error_type, message in (
+            (OSError, "Image download did not complete"),
+            (QuarantineError, "Image download did not complete"),
+            (TimeoutError, "Image download deadline expired"),
+        ):
+            with self.subTest(error_type=error_type.__name__):
+                attempts = []
+
+                @asynccontextmanager
+                async def broken_source(deadline):
+                    attempts.append(deadline)
+
+                    async def body():
+                        yield b"incomplete synthetic image"
+                        raise error_type(marker)
+
+                    yield body()
+
+                with self.assertRaisesRegex(QuarantineError, f"^{message}$") as raised:
+                    await rehearsal.run(broken_source, self.fail, self.fail, download_seconds=2)
+                self.assertIsNone(raised.exception.__context__)
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(list(self.root.iterdir()), [])
