@@ -50,11 +50,10 @@ The process must accept ClamAV's two-day definition freshness check, enable imag
 It puts the scan in the HTTP image resolver before MIME detection or cache
 writes. The resolver retains its URL and redirect checks, requests identity
 encoding, and limits the actual streamed bytes to the smaller of the Hermes
-cap and 8 MiB. The proof accepts JPEG and PNG and exercises the existing
-bounded raster decoder with Pillow installed. Direct video download uses
-its existing route.
+cap and 8 MiB. The image proof accepts JPEG and PNG and exercises the
+existing bounded raster decoder with Pillow installed.
 
-The proof admits one remote request per process and refuses additional
+The proof admits one remote image or video request per process and refuses additional
 requests while that slot is occupied. Its 45-second deadline covers fetch
 and scan. An in-flight scanner retains the slot after cancellation until it
 finishes, and the canceled call cannot deliver its result.
@@ -65,6 +64,18 @@ The test uses an HTTP fixture and does not call a model. To exercise ClamAV,
 run unprivileged with `SENTINEL_CLAMSCAN`, `SENTINEL_CLAMAV_DATABASE`, and
 `SENTINEL_CLAMAV_CERTS` pointing at the protected scanner layout above.
 Set `SENTINEL_TEST_LIVE_HTTPS=1` to fetch the pinned public Hermes favicon
-through the real HTTPS client and compare the scanned and prepared bytes
-against the Git blob ID.
+and demo MP4 through the real HTTPS client and compare the scanned and
+prepared bytes against their Git blob IDs.
+
+### Isolated remote video proof
+
+The same patch covers the HTTP(S) branch of `_materialize_video`. An 8 MiB
+raw-byte ceiling applies regardless of the advertised response length.
+The shared 45-second deadline includes URL preflight, download retries,
+and scanning. HTTP operations use a 30-second timeout. Size, encoding,
+and policy refusals end the request immediately. The request asks for MP4
+and keeps Hermes' existing downstream format handling. A clean verdict
+releases the bytes to the calling task for the first cache write. Local
+video and messaging attachments remain outside this proof.
+
 The stock Sentinel plugin leaves Hermes runtime files untouched.

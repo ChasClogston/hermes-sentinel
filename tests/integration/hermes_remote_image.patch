@@ -2,8 +2,7 @@ diff --git a/tools/image_source.py b/tools/image_source.py
 index ac72704e696..0748221a602 100644
 --- a/tools/image_source.py
 +++ b/tools/image_source.py
-@@ -69,7 +69,10 @@ async def resolve_image_source(
-         reason = _http_block_reason(s)
+@@ -70,5 +70,8 @@ async def resolve_image_source(
          if reason:
              raise SourceUnsafe(reason, src=s)
 -        return _finalize(await _download_to_bytes(s), "", "http", s, permitted)
@@ -13,9 +12,7 @@ index ac72704e696..0748221a602 100644
 +        return resolved
      if _SCHEME_RE.match(s) and not s.lower().startswith("file://"):
          raise UnsupportedScheme(
-             "Unrecognized image source scheme. Use an http(s) URL, a local "
-@@ -160,18 +163,12 @@ def _http_block_reason(url: str) -> Optional[str]:
-
+@@ -161,16 +164,10 @@ def _http_block_reason(url: str) -> Optional[str]:
 
  async def _download_to_bytes(url: str) -> bytes:
 -    import tempfile
@@ -36,13 +33,11 @@ index ac72704e696..0748221a602 100644
 -        tmp.unlink(missing_ok=True)
 
 
- def _is_local_terminal_backend() -> bool:
 diff --git a/tools/vision_tools.py b/tools/vision_tools.py
-index 78d8a431f12..c818332918c 100644
+index 78d8a431f12..38ea7702d58 100644
 --- a/tools/vision_tools.py
 +++ b/tools/vision_tools.py
-@@ -257,13 +257,14 @@ async def _ssrf_redirect_guard(response):
-
+@@ -258,11 +258,12 @@ async def _ssrf_redirect_guard(response):
 
  async def _download_media(
 -    url: str, destination: Path, max_retries: int, *,
@@ -58,9 +53,7 @@ index 78d8a431f12..c818332918c 100644
 +        destination.parent.mkdir(parents=True, exist_ok=True)
      last_error = None
      for attempt in range(max_retries):
-         try:
-@@ -273,10 +274,13 @@ async def _download_media(
-
+@@ -274,8 +275,11 @@ async def _download_media(
              # follow_redirects for CDNs; the client validates DNS at connect
              # time and the hook re-validates each redirect target.
 +            headers = {"User-Agent": _DOWNLOAD_USER_AGENT, "Accept": accept}
@@ -73,14 +66,12 @@ index 78d8a431f12..c818332918c 100644
 +                "GET", url, headers=headers,
              ) as response:
                  response.raise_for_status()
-
-@@ -293,6 +297,16 @@ async def _download_media(
-                 if blocked:
+@@ -294,4 +298,14 @@ async def _download_media(
                      raise PermissionError(blocked["message"])
 
 +                if destination is None:
 +                    if response.headers.get("content-encoding", "identity").lower() != "identity":
-+                        raise ValueError("Remote image response encoding is unsupported")
++                        raise ValueError(f"Remote {media_label.lower()} response encoding is unsupported")
 +                    payload = bytearray()
 +                    async for chunk in response.aiter_raw(chunk_size=65536):
 +                        if len(payload) + len(chunk) > max_bytes:
@@ -90,9 +81,7 @@ index 78d8a431f12..c818332918c 100644
 +
                  # Stream to a temp file, atomically moved onto destination on success.
                  tmp_destination = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
-                 bytes_written = 0
-@@ -344,6 +358,20 @@ async def _download_image(image_url: str, destination: Path, max_retries: int =
-         max_bytes=_VISION_MAX_DOWNLOAD_BYTES, timeout=_VISION_DOWNLOAD_TIMEOUT, retry_all=False)
+@@ -345,4 +359,18 @@ async def _download_image(image_url: str, destination: Path, max_retries: int =
 
 
 +async def _download_quarantined_image(image_url: str) -> bytes:
@@ -111,13 +100,50 @@ index 78d8a431f12..c818332918c 100644
 +
  def _image_to_base64_data_url(image_path: Path, mime_type: Optional[str] = None) -> str:
      """``data:<mime>;base64,...`` for a file (MIME from extension when not given)."""
-     mime = mime_type or _determine_mime_type(image_path)
-@@ -659,7 +687,7 @@ async def _prepare_image(
-             _unlink_quietly(path)
+@@ -660,5 +688,5 @@ async def _prepare_image(
              path = normalized_path
              size_bytes = path.stat().st_size
 -        if validate_decode:
 +        if validate_decode or resolved.origin == "http":
              decode_error = await _run_encode_on_cpu_executor(
                  _validate_raster_image_decodable, path,
-                 _VISION_MAX_VALIDATED_FRAME_COUNT, _VISION_MAX_VALIDATED_AGGREGATE_PIXELS)
+@@ -1100,20 +1128,26 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
+         logger.info("Using local video file: %s", video_url)
+         return local_path
+-    if await _validate_image_url_async(video_url):
+-        blocked = check_website_access(video_url)
+-        if blocked:
+-            raise PermissionError(blocked["message"])
+-        # Hardened here rather than inside _download_media: that helper takes
+-        # a caller-supplied destination (tools/image_source.py hands its
+-        # sibling a /tmp NamedTemporaryFile it owns the mode of), and
+-        # chmod-ing an arbitrary caller's parent to 0700 would be a
+-        # destructive side effect on a path Hermes does not own.
++    if video_url.startswith(("http://", "https://")):
++        from sentinel.hermes_image_gate import verified_remote_media
++        from sentinel.image_quarantine import DownloadKind, MAX_BYTES
++
++        async def download() -> bytes:
++            if not await _validate_image_url_async(video_url):
++                raise PermissionError("Unsafe or invalid remote video URL")
++            return await _download_media(
++                video_url, None, 3, media_label="Video", accept="video/mp4",
++                max_bytes=MAX_BYTES, timeout=30.0, retry_all=False)
++
++        payload = await verified_remote_media(download, kind=DownloadKind.VIDEO)
++        # Only the still-live caller can write approved bytes, with no await
++        # between the bounded write and transfer of cleanup ownership.
+         temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
+         path = temp_dir / f"temp_video_{uuid.uuid4()}.mp4"
++        try:
++            _write_private_bytes(path, payload)
++        except OSError:
++            _unlink_quietly(path)
++            raise
+         temp_paths.append(path)
+-        # Video downloads retry every failure class (legacy behavior).
+-        await _download_media(
+-            video_url, path, 3, media_label="Video", accept="video/*,*/*;q=0.8",
+-            max_bytes=_MAX_VIDEO_BASE64_BYTES, timeout=60.0, retry_all=True)
+         return path
+     raise ValueError("Invalid video source. Provide an HTTP/HTTPS URL or a valid local file path.")
