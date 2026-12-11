@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import deque
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from .image_quarantine import DownloadKind, QuarantineError, ScanVerdict, quarantine_download, scan_local
 
 _ADMISSION = BoundedSemaphore(1)
+_WAITING: deque[object] = deque()
+_WAIT_LOCK = Lock()
+_WAIT_SECONDS = 3.0
+_MAX_WAITERS = 2
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sentinel-vision-scan")
 _REQUEST_TIMEOUT = 45.0
 
@@ -28,15 +33,38 @@ async def verified_remote_image(download: Callable[[], Awaitable[bytes]]) -> byt
     return await verified_remote_media(download, kind=DownloadKind.IMAGE)
 
 
+async def _admit() -> None:
+    with _WAIT_LOCK:
+        if not _WAITING and _ADMISSION.acquire(blocking=False):
+            return
+        if len(_WAITING) >= _MAX_WAITERS:
+            raise QuarantineError("Quarantine queue is full")
+        ticket = object()
+        _WAITING.append(ticket)
+    try:
+        async with asyncio.timeout(_WAIT_SECONDS):
+            while True:
+                with _WAIT_LOCK:
+                    if _WAITING[0] is ticket and _ADMISSION.acquire(blocking=False):
+                        return
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        raise QuarantineError("Quarantine queue wait expired") from None
+    finally:
+        with _WAIT_LOCK:
+            _WAITING.remove(ticket)
+
+
 async def verified_remote_media(
     download: Callable[[], Awaitable[bytes]], *, kind: DownloadKind,
 ) -> bytes:
     """Hold admission from before HTTP I/O until the scanner actually exits."""
-    if not _ADMISSION.acquire(blocking=False):
-        raise QuarantineError(f"{kind.value.capitalize()} quarantine is busy")
     worker: Future[bytes] | None = None
+    admitted = False
     try:
         async with asyncio.timeout(_REQUEST_TIMEOUT):
+            await _admit()
+            admitted = True
             payload = await download()
             worker = _EXECUTOR.submit(quarantine_download, (payload,), kind=kind, scan=_scan)
             pending = asyncio.wrap_future(worker)
@@ -47,7 +75,7 @@ async def verified_remote_media(
     except TimeoutError:
         raise QuarantineError(f"{kind.value.capitalize()} quarantine deadline expired") from None
     finally:
-        if worker is None:
+        if admitted and worker is None:
             _ADMISSION.release()
-        else:
+        elif worker is not None:
             worker.add_done_callback(lambda _: _ADMISSION.release())

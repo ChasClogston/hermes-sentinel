@@ -53,8 +53,9 @@ encoding, and limits the actual streamed bytes to the smaller of the Hermes
 cap and 8 MiB. The image proof accepts JPEG and PNG and exercises the
 existing bounded raster decoder with Pillow installed.
 
-The proof admits one remote image, video, or LINE attachment per process and refuses additional
-requests while that slot is occupied. Its 45-second deadline covers fetch
+The proof admits one remote image, video, LINE attachment, or MCP binary block per process.
+Two more requests can wait in FIFO order for up to three seconds. A full
+queue or expired wait produces a refusal. Its 45-second deadline covers admission, fetch
 and scan. An in-flight scanner retains the slot after cancellation until it
 finishes, and the canceled call cannot deliver its result.
 
@@ -94,3 +95,32 @@ Run `tests/integration/hermes_line_attachment.py` in the same disposable
 environment. The proof uses a fixture LINE response and the actual document
 cache and gateway event. With the protected scanner variables set, the clean
 case uses ClamAV. No LINE account or credentials are needed.
+
+### Isolated MCP binary-results proof
+
+Apply `tests/integration/hermes_mcp_binary.patch` and run
+`tests/integration/hermes_mcp_binary.py` in the pinned checkout. Image and
+audio tool-result blocks, embedded binary resources, and binary
+`resources/read` results use the same admission slot. The gate checks the
+base64 length before decoding and scans the decoded bytes before any cache
+write. Refusals are visible in the rendered tool result. The 8 MiB scanner
+ceiling and any tighter existing limits apply. This proof covers the binary
+routes that materialize local cache files. Prompt rendering and arbitrary
+structured data are outside its scope.
+
+The proof reduces the limit for embedded resources and binary
+`resources/read` results from 50 MiB to 8 MiB. Strict base64 validation
+also refuses newline-wrapped input. Rendering runs within the MCP tool
+timeout, so validate timeout margins for tools that can change server state.
+
+Before considering production, measure protected ClamAV p50 and p95 scan
+times for a small fixture and a payload near 8 MiB. A three-second queue
+wait can expire before an active standalone ClamAV invocation finishes.
+Before proposing an upstream Hermes PR, update the stock MCP content
+tests for the asynchronous renderers and refusal messages. The private
+review reported 18 failures across 43 stock MCP content tests with the
+proof patch applied.
+
+LINE refusals now produce an unavailable-attachment marker in the gateway
+event. The existing cache cleanup applies if cancellation occurs after the
+adapter finishes writing but while the gateway is accepting the event.

@@ -1,0 +1,169 @@
+diff --git a/tools/mcp_tool_content.py b/tools/mcp_tool_content.py
+index d829b083a3f..650cf30db9d 100644
+--- a/tools/mcp_tool_content.py
++++ b/tools/mcp_tool_content.py
+@@ -27,5 +27,4 @@ _MCP_HARD_RESULT_CAP_CHARS = 2_000_000
+ # Base64 expands ~4/3; oversized payloads are rejected BEFORE decoding (never doubled in memory).
+ _MCP_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
+-_MCP_RESOURCE_MAX_B64_CHARS = _MCP_RESOURCE_MAX_BYTES * 4 // 3 + 4
+
+
+@@ -71,19 +70,27 @@ def _mcp_image_extension_for_mime_type(mime_type: str) -> str:
+
+
+-def _decode_block_b64(data, what: str, label: str, *, cap_what: Optional[str] = None,
+-                      cap_suffix: str = "", decode_fail: str = "") -> tuple[Optional[bytes], str]:
+-    """Base64-decode one block payload: ``(bytes, "")`` or ``(None, inline_marker)``. With
+-    ``cap_what`` the payload is rejected on b64 length BEFORE decoding and on decoded size
+-    after. Decode failures warn and return ``decode_fail`` ("" = drop the block)."""
+-    if cap_what and len(data) > _MCP_RESOURCE_MAX_B64_CHARS:
+-        return None, f"[MCP {cap_what} too large to cache: ~{len(data) * 3 // 4} bytes{cap_suffix}]"
++async def _decode_block_b64(data, *, cap_what: Optional[str] = None) -> tuple[Optional[bytes], str]:
++    """Admit, decode and scan binary data before its first cache write."""
++    from sentinel.hermes_image_gate import verified_remote_media
++    from sentinel.image_quarantine import DownloadKind, MAX_BYTES, QuarantineError
++
++    limit = min(MAX_BYTES, _MCP_RESOURCE_MAX_BYTES) if cap_what else MAX_BYTES
++
++    async def decode():
++        if not isinstance(data, (str, bytes)) or len(data) > 4 * ((limit + 2) // 3):
++            raise QuarantineError("invalid or oversized encoded data")
++        try:
++            payload = base64.b64decode(data, validate=True)
++        except (TypeError, ValueError) as exc:
++            raise QuarantineError("invalid base64") from exc
++        if len(payload) > limit:
++            raise QuarantineError("decoded data exceeds quarantine size limit")
++        return payload
++
+     try:
+-        raw_bytes = base64.b64decode(data)
+-    except (TypeError, ValueError) as exc:
+-        logger.warning("MCP %s decode failed (%s): %s", what, label, exc)
+-        return None, decode_fail
+-    if cap_what and len(raw_bytes) > _MCP_RESOURCE_MAX_BYTES:
+-        return None, f"[MCP {cap_what} too large to cache: {len(raw_bytes)} bytes{cap_suffix}]"
+-    return raw_bytes, ""
++        payload = await verified_remote_media(decode, kind=DownloadKind.MCP_BINARY)
++    except QuarantineError as exc:
++        return None, f"[MCP binary attachment refused: {exc}]"
++    return payload, ""
+
+
+@@ -107,5 +114,5 @@ _WAV_MIME_EXT = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav
+
+
+-def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: Optional[str] = None) -> str:
++async def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: Optional[str] = None) -> str:
+     """Cache an image/audio block and return a ``MEDIA:<path>`` tag. "" (logging, not raising)
+     when the block isn't ``kind`` media, the base64 is malformed, or the cache rejects the
+@@ -115,5 +122,5 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what:
+     if data is None or not mime.startswith(f"{kind}/"):
+         return ""
+-    raw_bytes, err = _decode_block_b64(data, f"{kind} block", mime, cap_what=cap_what)
++    raw_bytes, err = await _decode_block_b64(data, cap_what=cap_what)
+     if raw_bytes is None:
+         return err
+@@ -122,7 +129,7 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what:
+
+
+-def _cache_mcp_image_block(block) -> str:
++async def _cache_mcp_image_block(block) -> str:
+     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+-    return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
++    return await _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
+
+
+@@ -236,7 +243,7 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
+
+
+-def _cache_mcp_audio_block(block) -> str:
++async def _cache_mcp_audio_block(block) -> str:
+     """Cache an ``AudioContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+-    return _cache_mcp_media_block(
++    return await _cache_mcp_media_block(
+         block, "audio", "cache_audio_from_bytes",
+         lambda mime: _WAV_MIME_EXT.get(mime) or mimetypes.guess_extension(mime) or ".ogg",
+@@ -291,5 +298,5 @@ def _render_mcp_dropped_block_notice(block, block_type: str) -> str:
+
+
+-def _render_mcp_resource_block(block, server_name: str = "") -> str:
++async def _render_mcp_resource_block(block, server_name: str = "") -> str:
+     """Render a ``ResourceLink`` or ``EmbeddedResource`` block as text: embedded text → the
+     text; embedded blob → decoded (size-capped) into the document cache with a path marker;
+@@ -318,7 +325,5 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
+     uri = str(getattr(resource, "uri", "") or "")
+     mime = str(mcp_field(resource, "mime_type", "mimeType", "") or "")
+-    raw_bytes, err = _decode_block_b64(
+-        blob, "embedded resource", mime or uri, cap_what="embedded resource", cap_suffix=f", uri={uri}",
+-        decode_fail=f"[MCP embedded resource could not be decoded: {mime or uri}]")
++    raw_bytes, err = await _decode_block_b64(blob, cap_what="embedded resource")
+     if raw_bytes is None:
+         return err
+diff --git a/tools/mcp_tool_handlers.py b/tools/mcp_tool_handlers.py
+index b1a4ad7c65f..7171069278a 100644
+--- a/tools/mcp_tool_handlers.py
++++ b/tools/mcp_tool_handlers.py
+@@ -566,5 +566,5 @@ def _error_result_text(result) -> str:
+
+
+-def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
++async def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
+     """Text passes through; image/audio blocks are cached (MEDIA: tags); resource blocks are
+     materialized rather than silently dropped; unsupported blocks become an inline drop notice
+@@ -588,8 +588,8 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
+                 usable_parts += 1
+             continue
+-        image = _cache_mcp_image_block(block)
++        image = await _cache_mcp_image_block(block)
+         if image.startswith("MEDIA:"):
+             image_paths.append(image[len("MEDIA:"):])
+-        rendered = image or _cache_mcp_audio_block(block) or _render_mcp_resource_block(block, server_name)
++        rendered = image or await _cache_mcp_audio_block(block) or await _render_mcp_resource_block(block, server_name)
+         if rendered:
+             parts.append(rendered)
+@@ -649,5 +649,5 @@ def _content_dual_emits_structured(result, structured) -> bool:
+
+
+-def _render_call_tool_result(result, server_name: str, image_paths: Optional[list[str]] = None) -> str:
++async def _render_call_tool_result(result, server_name: str, image_paths: Optional[list[str]] = None) -> str:
+     """Pure: ``CallToolResult`` -> handler JSON (``image_paths``, when given, receives the files this
+     call's image blocks were cached to). ``content`` and ``structuredContent`` are both
+@@ -663,5 +663,5 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
+     if mcp_field(result, "is_error", "isError", False):
+         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
+-    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
++    text_result, usable_parts, cached_images = await _render_content_blocks(result, server_name)
+     if image_paths is not None:
+         image_paths.extend(cached_images)
+@@ -733,5 +733,5 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+                 server._mark_session_proven()
+             image_paths.clear()
+-            return _render_call_tool_result(result, server_name, image_paths)
++            return await _render_call_tool_result(result, server_name, image_paths)
+
+         def _on_failure(exc):
+@@ -764,5 +764,8 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
+                 async with server._rpc_lock:
+                     result = await rpc(server.session, args, server_name)
+-                return json.dumps(render(result, server_name), ensure_ascii=False)
++                rendered = render(result, server_name)
++                if inspect.isawaitable(rendered):
++                    rendered = await rendered
++                return json.dumps(rendered, ensure_ascii=False)
+             return _dispatch(
+                 server_name, server, op, _call, tool_timeout,
+@@ -797,5 +800,5 @@ def _render_resource_list(all_resources, server_name: str) -> dict:
+
+
+-def _render_read_resource(result, server_name: str) -> dict:
++async def _render_read_resource(result, server_name: str) -> dict:
+     parts: list[str] = []
+     for block in getattr(result, "contents", []):
+@@ -803,5 +806,5 @@ def _render_read_resource(result, server_name: str) -> dict:
+             parts.append(strip_unicode_tags(block.text))
+         elif getattr(block, "blob", None) is not None:  # binary -> document cache, like EmbeddedResource blocks
+-            rendered = _render_mcp_resource_block(SimpleNamespace(type="resource", resource=block), server_name)
++            rendered = await _render_mcp_resource_block(SimpleNamespace(type="resource", resource=block), server_name)
+             parts.append(rendered or f"[binary data, {len(block.blob)} bytes]")
+     return {"result": "\n".join(parts)}

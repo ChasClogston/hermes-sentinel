@@ -61,6 +61,7 @@ class LineAttachmentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.cache.iterdir()), [])
         for call in self.adapter.handle_message.await_args_list:
             self.assertEqual(call.args[0].media_urls, [])
+            self.assertIn("attachment unavailable", call.args[0].text)
 
     async def check_clean(self, scan):
         def observe(payload):
@@ -116,7 +117,7 @@ class LineAttachmentTest(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(cancel=cancel), patch.object(gate, "_scan", side_effect=scan), patch.object(
                 gate, "_REQUEST_TIMEOUT", 5 if cancel else 0.25,
-            ):
+            ), patch.object(gate, "_WAIT_SECONDS", 0.03):
                 task = asyncio.create_task(self.deliver())
                 try:
                     await asyncio.wait_for(entered.wait(), 2)
@@ -127,7 +128,7 @@ class LineAttachmentTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         await task
                     for kind in (DownloadKind.IMAGE, DownloadKind.VIDEO):
-                        with self.assertRaisesRegex(QuarantineError, "busy"):
+                        with self.assertRaisesRegex(QuarantineError, "queue wait expired"):
                             await gate.verified_remote_media(AsyncMock(), kind=kind)
                     self.assert_no_attachment()
                 finally:

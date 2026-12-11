@@ -1,5 +1,5 @@
 diff --git a/plugins/platforms/line/adapter.py b/plugins/platforms/line/adapter.py
-index b5fd05f44f6..bf1eb59f4cd 100644
+index b5fd05f44f6..c21afae2804 100644
 --- a/plugins/platforms/line/adapter.py
 +++ b/plugins/platforms/line/adapter.py
 @@ -261,10 +261,24 @@ class _LineClient:
@@ -31,6 +31,13 @@ index b5fd05f44f6..bf1eb59f4cd 100644
 +                return bytes(payload)
 
      async def get_bot_user_id(self) -> Optional[str]:
+@@ -559,5 +573,5 @@ class LineAdapter(BasePlatformAdapter):
+             if local_path:
+                 media_urls, media_types = [local_path], [media_type]
+-            text = f"[{msg_type}]"
++            text = f"[{msg_type}]" if local_path else f"[LINE {msg_type} attachment unavailable: refused or download failed]"
+         elif msg_type == "sticker":
+             text = f"[sticker: {', '.join(msg['keywords'])}]" if msg.get("keywords") else "[sticker]"
 @@ -629,6 +643,11 @@ class LineAdapter(BasePlatformAdapter):
          if not self._client or not message_id:
              return None, ""

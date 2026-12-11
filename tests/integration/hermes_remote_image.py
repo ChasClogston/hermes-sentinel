@@ -64,7 +64,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
 
     def response(self, request):
         self.assertEqual(request.headers["Accept-Encoding"], "identity")
-        payload = Path(VIDEO_PATH).read_bytes() if request.url.path.endswith(".mp4") else png_fixture()
+        payload = (Path(vision_tools.__file__).resolve().parents[1] / VIDEO_PATH).read_bytes() if request.url.path.endswith(".mp4") else png_fixture()
         return httpx.Response(200, stream=FixtureStream(payload))
 
     async def prepare(self):
@@ -107,7 +107,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
 
                 with patch.object(gate, "_scan", side_effect=scan), patch.object(
                     gate, "_REQUEST_TIMEOUT", 5 if cancel else 0.25,
-                ):
+                ), patch.object(gate, "_WAIT_SECONDS", 0.03):
                     task = asyncio.create_task(self.prepare())
                     try:
                         await asyncio.wait_for(entered.wait(), 2)
@@ -118,7 +118,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
                         else:
                             with self.assertRaisesRegex(vision_tools._ImagePrepError, "deadline"):
                                 await task
-                        with self.assertRaisesRegex(vision_tools._ImagePrepError, "busy"):
+                        with self.assertRaisesRegex(vision_tools._ImagePrepError, "queue wait expired"):
                             await self.prepare()
                     finally:
                         release.set()
@@ -137,7 +137,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_video_clean_releases_exact_bytes(self):
         owned = []
-        original = Path(VIDEO_PATH).read_bytes()
+        original = (Path(vision_tools.__file__).resolve().parents[1] / VIDEO_PATH).read_bytes()
 
         def scan(payload):
             self.assertEqual(payload, original)
@@ -207,7 +207,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(cancel=cancel), patch.object(gate, "_scan", side_effect=scan), patch.object(
                 gate, "_REQUEST_TIMEOUT", 5 if cancel else 0.25,
-            ):
+            ), patch.object(gate, "_WAIT_SECONDS", 0.03):
                 task = asyncio.create_task(vision_tools._materialize_video(VIDEO_URL, None, owned))
                 try:
                     await asyncio.wait_for(entered.wait(), 2)
@@ -218,7 +218,7 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         with self.assertRaisesRegex(QuarantineError, "deadline"):
                             await task
-                    with self.assertRaisesRegex(vision_tools._ImagePrepError, "busy"):
+                    with self.assertRaisesRegex(vision_tools._ImagePrepError, "queue wait expired"):
                         await self.prepare()
                     self.assertEqual(owned, [])
                 finally:
