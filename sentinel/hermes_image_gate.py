@@ -14,8 +14,8 @@ from .image_quarantine import DownloadKind, QuarantineError, ScanVerdict, quaran
 _ADMISSION = BoundedSemaphore(1)
 _WAITING: deque[object] = deque()
 _WAIT_LOCK = Lock()
-_WAIT_SECONDS = 3.0
-_MAX_WAITERS = 2
+_WAIT_SECONDS = 15.0
+_MAX_WAITERS = 1
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sentinel-vision-scan")
 _REQUEST_TIMEOUT = 45.0
 

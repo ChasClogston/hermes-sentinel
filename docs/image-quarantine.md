@@ -54,7 +54,7 @@ cap and 8 MiB. The image proof accepts JPEG and PNG and exercises the
 existing bounded raster decoder with Pillow installed.
 
 The proof admits one remote image, video, LINE attachment, or MCP binary block per process.
-Two more requests can wait in FIFO order for up to three seconds. A full
+One more request can wait for up to 15 seconds. A full
 queue or expired wait produces a refusal. Its 45-second deadline covers admission, fetch
 and scan. An in-flight scanner retains the slot after cancellation until it
 finishes, and the canceled call cannot deliver its result.
@@ -113,9 +113,11 @@ The proof reduces the limit for embedded resources and binary
 also refuses newline-wrapped input. Rendering runs within the MCP tool
 timeout, so validate timeout margins for tools that can change server state.
 
-Before considering production, measure protected ClamAV p50 and p95 scan
-times for a small fixture and a payload near 8 MiB. A three-second queue
-wait can expire before an active standalone ClamAV invocation finishes.
+The isolated setting is based on 10 protected ClamAV runs per fixture in
+disposable Linux on Studio. The observed p95 was 10.808 seconds for a
+74-byte PNG and 11.230 seconds for a near-8 MiB PNG. The 15-second wait
+allows one active scan to finish within that observed range. Validate tails
+and time spent fetching on the intended runtime before considering production.
 Before proposing an upstream Hermes PR, update the stock MCP content
 tests for the asynchronous renderers and refusal messages. The private
 review reported 18 failures across 43 stock MCP content tests with the

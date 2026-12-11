@@ -54,7 +54,7 @@ class MCPBinaryTest(unittest.IsolatedAsyncioTestCase):
         scanner.assert_called_once()
         self.assertEqual(list(self.cache.iterdir()), [])
 
-    async def test_shared_queue_waits_in_order_and_reports_full(self):
+    async def test_shared_queue_admits_one_waiter_and_reports_full(self):
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def hold_download():
@@ -69,25 +69,62 @@ class MCPBinaryTest(unittest.IsolatedAsyncioTestCase):
             active = asyncio.create_task(gate.verified_remote_media(hold_download, kind=DownloadKind.ATTACHMENT))
             await entered.wait()
             first = asyncio.create_task(render())
-            second = asyncio.create_task(render())
             try:
                 async with asyncio.timeout(1):
-                    while len(gate._WAITING) != 2:
+                    while len(gate._WAITING) != 1:
                         await asyncio.sleep(0.01)
                 self.assertIn("queue is full", await render())
                 release.set()
                 await active
                 self.assertIn("MCP resource saved", await first)
-                self.assertIn("MCP resource saved", await second)
             finally:
                 release.set()
-                await asyncio.gather(active, first, second, return_exceptions=True)
-        self.assertEqual(len(list(self.cache.iterdir())), 2)
+                await asyncio.gather(active, first, return_exceptions=True)
+        self.assertEqual(len(list(self.cache.iterdir())), 1)
+
+    async def test_expired_or_canceled_waiter_frees_the_queue(self):
+        async def render():
+            return (await handlers._render_read_resource(Block(contents=[self.resource()]), "fixture"))["result"]
+
+        self.assertTrue(gate._ADMISSION.acquire(blocking=False))
+        try:
+            pending = asyncio.create_task(render())
+            async with asyncio.timeout(1):
+                while not gate._WAITING:
+                    await asyncio.sleep(0.01)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertFalse(gate._WAITING)
+            with patch.object(gate, "_WAIT_SECONDS", 0.03):
+                self.assertIn("queue wait expired", await render())
+            self.assertFalse(gate._WAITING)
+        finally:
+            gate._ADMISSION.release()
+        self.assertEqual(list(self.cache.iterdir()), [])
 
     @unittest.skipUnless(os.environ.get("SENTINEL_CLAMSCAN"), "protected ClamAV not provisioned")
-    async def test_real_scanner_then_document_cache(self):
+    async def test_real_scanner_releases_one_waiting_document(self):
         self.assertNotEqual(os.geteuid(), 0)
-        result = await handlers._render_read_resource(Block(contents=[self.resource()]), "fixture")
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        protected_scan = gate._scan
+
+        def observe_scan(payload):
+            loop.call_soon_threadsafe(entered.set)
+            return protected_scan(payload)
+
+        async def download():
+            return png_fixture()
+
+        with patch.object(gate, "_scan", side_effect=observe_scan):
+            first = asyncio.create_task(gate.verified_remote_media(download, kind=DownloadKind.ATTACHMENT))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                result = await handlers._render_read_resource(Block(contents=[self.resource()]), "fixture")
+                self.assertEqual(await first, png_fixture())
+            finally:
+                await asyncio.gather(first, return_exceptions=True)
         self.assertIn("MCP resource saved", result["result"])
         self.assertEqual([p.read_bytes() for p in self.cache.iterdir()], [png_fixture()])
 
