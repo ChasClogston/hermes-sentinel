@@ -102,4 +102,6 @@ def evaluate(action: Action, policy: dict, audit_key: bytes) -> Decision:
     # operator allow. Explicit denies and invalid destinations still win.
     if action.operation == 'image_read' and action.destination and verdict == 'allowed':
         verdict, rule = 'pending', {'id': 'require-remote-image-approval'}
+    if action.source_class == 'skill_executable' and verdict == 'allowed':
+        verdict, rule = 'pending', {'id': 'approve-executable-skill-edit'}
     return Decision(verdict, rule["id"], "policy_decision", target_hmac(target, audit_key), action.operation, action.tool)

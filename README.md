@@ -303,9 +303,11 @@ classifications so that enforce stops only what it should:
   obvious cases from what a person is asked to approve. The curl grammar also accepts `-m`.
 - **Writes.** `write_file`/`patch` are `file_write`. Allowed: the profile's `cache/scratch`,
   and direct new-file `write_file` proposals under `relay-approvals/pending/` (the
-  approve-CODE queue; approval still needs the person's code). Existing entries,
-  nested paths and patches are refused. This preflight does not make creation atomic. Allowed: the profile's `skills/`, so skill self-editing keeps
-  working (rule `allow-skill-self-edit`; replace it with an approval rule to gate it).
+  approve-CODE queue). Sentinel allows enqueueing a new proposal, and Charles's approval code
+  authorizes the queued action. Existing entries, nested paths and patches are refused.
+  This preflight does not make creation atomic. Recognized text files under the profile's
+  `skills/` are allowed. Existing executable files, scripts, and unrecognized file types
+  require approval, including when a patch also edits text files.
   Approval: the profile's `plugin-data/` and `cron/`. Approval: ordinary files outside
   Hermes homes. Every target of a multi-file patch must share one class. Governance,
   credential and other Hermes-state protections still apply first.
@@ -325,8 +327,13 @@ classifications so that enforce stops only what it should:
 - **Search.** Filename-only search (`target: files`) may name a scratch folder. Content
   search still requires a named regular file, because a folder content search can read
   credential files inside it.
-- **Labels.** Blocks for Hermes state that is not credential-shaped (logs, sessions,
-  memories, `gateway_state.json`, `plugin-data` reads, ...) now use `hermes-state-protected`
+- **Work-state reads.** Plugin manifests and reviewed source, Hermes Security JSON scan
+  records, and cron-state JSON can be read with one-shot approval. Credential and link
+  checks still apply. Daily-brief curl commands that use redirects or file outputs
+  require full-command approval.
+- **Labels.** External requests use `approve-external-request` and uploads use
+  `approve-external-upload`. Blocks for Hermes state that is not credential-shaped (logs, sessions,
+  memories, `gateway_state.json`, other `plugin-data` reads, ...) now use `hermes-state-protected`
   instead of `credential-file-protected`.
 - **Compatibility.** Operator rules written for `unknown` with a tools list still match
   the operations that used to be `unknown` (`file_write`, `skill_read`, `image_read`,

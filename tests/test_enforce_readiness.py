@@ -47,6 +47,8 @@ class TerminalTests(unittest.TestCase):
         action, decision = decide('terminal', {'command': 'curl -q -sS -m 4 http://100.64.0.1:9900/health'})
         self.assertEqual(action.operation, 'network_request')
         self.assertEqual((decision.verdict, decision.rule_id), ('pending', 'approve-local-network-read'))
+        _, decision = decide('terminal', {'command': 'curl -q -sS https://e.example/'})
+        self.assertEqual((decision.verdict, decision.rule_id), ('pending', 'approve-external-request'))
         self.assertEqual(normalize('terminal', {'command': 'curl -q -m x https://e.example/'}).operation,
                          'terminal_exec')
 
@@ -84,6 +86,7 @@ class FileTests(unittest.TestCase):
             for relative, expected in (
                 ('cache/scratch/job/out.md', ('allowed', 'allow-workspace-write')),
                 ('relay-approvals/pending/AB12.md', ('allowed', 'allow-workspace-write')),
+                ('skills/example/run.py', ('pending', 'approve-executable-skill-edit')),
                 ('skills/example/SKILL.md', ('allowed', 'allow-skill-self-edit')),
                 ('plugin-data/hermes-pulse/state.json', ('pending', 'approve-hermes-work-state-write')),
                 ('cron/jobs.json', ('pending', 'approve-hermes-work-state-write')),
@@ -126,6 +129,15 @@ class FileTests(unittest.TestCase):
     def test_patch_targets_must_share_a_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve() / '.hermes'
+            executable = home / 'skills' / 'example' / 'run.txt'
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+            executable.chmod(0o755)
+            patch = (f'*** Begin Patch\n*** Update File: {executable}\n'
+                     f'*** Update File: {executable.parent / "SKILL.md"}\n*** End Patch')
+            _, decision = decide('patch', {'mode': 'patch', 'patch': patch}, home)
+            self.assertEqual((decision.verdict, decision.rule_id),
+                             ('pending', 'approve-executable-skill-edit'))
             scratch = home / 'cache' / 'scratch'
             outside = Path(directory).resolve() / 'Documents' / 'b.md'
             both = (f'*** Begin Patch\n*** Update File: {scratch / "a.md"}\n'
@@ -155,6 +167,10 @@ class FileTests(unittest.TestCase):
                 ('read_file', {'path': str(home / 'sessions' / 's.json')}, ('blocked', 'hermes-state-protected')),
                 ('read_file', {'path': str(home / 'gateway_state.json')}, ('blocked', 'hermes-state-protected')),
                 ('read_file', {'path': str(home / 'plugin-data' / 'x' / 'state.json')}, ('blocked', 'hermes-state-protected')),
+                ('read_file', {'path': str(home / 'plugins/hermes-security/plugin.yaml')}, ('pending', 'approve-unscoped-file-read')),
+                ('read_file', {'path': str(home / 'plugin-data/agent-plugin-hermes-security-test/scans/report.json')}, ('pending', 'approve-unscoped-file-read')),
+                ('read_file', {'path': str(home / 'cron/state/daily-brief-latest.json')}, ('pending', 'approve-unscoped-file-read')),
+                ('read_file', {'path': str(home / 'cron/state/credentials.json')}, ('blocked', 'credential-file-protected')),
                 ('read_file', {'path': str(home / 'auth.json')}, ('blocked', 'credential-file-protected')),
                 ('read_file', {'path': str(Path(directory).resolve() / '.openclaw' / 'openclaw.json')}, ('blocked', 'credential-file-protected')),
             ):

@@ -16,6 +16,7 @@ _SINGLE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$')
 _MOVE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$')
 # Hermes media caches that vision_analyze reads (cache/images, cache/vision, ...).
 _MEDIA = ('images', 'vision', 'video', 'videos', 'audio', 'documents')
+_SKILL_TEXT = {'.md', '.markdown', '.txt', '.rst', '.json', '.yaml', '.yml', '.toml', '.csv'}
 _REMOTE_IMAGE = ('data:', 'http://', 'https://')
 
 
@@ -135,8 +136,10 @@ def file_access(tool, args, profile_home=None, policy_path=None):
             name_search = (tool == 'search_files' and args.get('target') == 'files'
                            and (resolved == scratch or resolved.is_relative_to(scratch)))
             exists = True
+            executable = False
             try:
                 info = path.stat()
+                executable = bool(info.st_mode & 0o111)
                 folder_ok = name_search and stat.S_ISDIR(info.st_mode)
                 if not folder_ok and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
                     return 'ambiguous-file-target', None
@@ -147,12 +150,19 @@ def file_access(tool, args, profile_home=None, policy_path=None):
             if _sensitive(path) or _sensitive(resolved):
                 return 'credential-file-protected', None
             # Scratch is the automatic read/write root (search may name the root itself).
-            # Reviewed source may be read with approval. Named Hermes work folders are
-            # carved out for writes only; all other Hermes state stays protected.
+            # Reviewed source and narrowly scoped work state may be read with approval.
             in_scratch = _under(resolved, scratch) or (name_search and resolved == scratch)
             media = tool == 'vision_analyze' and any(_under(resolved, home / 'cache' / name) for name in _MEDIA)
             source = (resolved.suffix.casefold() in {'.py', '.md'}
                       and any(resolved.is_relative_to(home / name) for name in ('skills', 'plugins')))
+            manifest = (resolved.name == 'plugin.yaml'
+                        and resolved.parent.parent == home / 'plugins')
+            scan = (resolved.suffix.casefold() == '.json' and resolved.parent.name == 'scans'
+                    and resolved.parent.parent.name.startswith('agent-plugin-hermes-security-')
+                    and resolved.parent.parent.parent == home / 'plugin-data')
+            cron_state = (resolved.suffix.casefold() == '.json'
+                          and _under(resolved, home / 'cron' / 'state'))
+            work_read = tool == 'read_file' and (manifest or scan or cron_state)
             writing = tool in _WRITE
             relay = writing and any(_under(resolved, base / 'relay-approvals' / 'pending') for base in {home, root})
             # This is a preflight policy, not an atomic exclusive-create guarantee.
@@ -162,16 +172,21 @@ def file_access(tool, args, profile_home=None, policy_path=None):
                 return 'relay-queue-create-only', None
             work_state = writing and any(_under(resolved, home / name) for name in ('plugin-data', 'cron'))
             skill = writing and _under(resolved, home / 'skills')
+            skill_executable = skill and (
+                executable or resolved.suffix.casefold() not in _SKILL_TEXT)
             is_state = (any(part.casefold() == '.hermes' for part in resolved.parts)
                         or _protected(resolved, state_roots))
             if is_state and not (in_scratch or media or relay or work_state or skill
-                                 or (source and tool in _READ)):
+                                 or work_read or (source and tool in _READ)):
                 return 'hermes-state-protected', None
             scopes.append('workspace_file' if in_scratch or media
                           else 'relay_queue' if relay
                           else 'hermes_work_state' if work_state
+                          else 'skill_executable' if skill_executable
                           else 'skill_file' if skill
                           else 'unknown')
+        if 'skill_executable' in scopes:
+            return None, 'skill_executable'
         # Every target of a multi-file patch must share one scope; otherwise fall back to unknown.
         return None, scopes[0] if len(set(scopes)) == 1 else 'unknown'
     except (OSError, ValueError, RuntimeError):

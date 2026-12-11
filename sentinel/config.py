@@ -10,7 +10,7 @@ _OPERATIONS = {'network_upload','network_request','test_execution','file_read','
                'file_write','skill_read','image_read','terminal_read','terminal_exec','unknown'}
 _DESTINATIONS = {'external_untrusted','local_or_private','none','unknown'}
 _SOURCES = {'credential_file','private_key','workspace_file','inline_image','relay_queue',
-            'hermes_work_state','skill_file','none','unknown'}
+            'hermes_work_state','skill_file','skill_executable','none','unknown'}
 
 
 def _string_list(value, valid):

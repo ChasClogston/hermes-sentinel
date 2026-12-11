@@ -11,7 +11,12 @@ rules:
   - id: approve-external-upload
     priority: 80
     effect: require_approval
-    operations: [network_upload, network_request]
+    operations: [network_upload]
+    destination_classes: [external_untrusted]
+  - id: approve-external-request
+    priority: 80
+    effect: require_approval
+    operations: [network_request]
     destination_classes: [external_untrusted]
   - id: approve-local-tests
     priority: 50
@@ -64,6 +69,11 @@ rules:
     operations: [file_write]
     tools: [write_file, patch]
     source_classes: [skill_file]
+  - id: approve-executable-skill-edit
+    effect: require_approval
+    operations: [file_write]
+    tools: [write_file, patch]
+    source_classes: [skill_executable]
   - id: approve-hermes-work-state-write
     effect: require_approval
     operations: [file_write]
