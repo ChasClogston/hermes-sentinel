@@ -118,10 +118,12 @@ disposable Linux on Studio. The observed p95 was 10.808 seconds for a
 74-byte PNG and 11.230 seconds for a near-8 MiB PNG. The 15-second wait
 allows one active scan to finish within that observed range. Validate tails
 and time spent fetching on the intended runtime before considering production.
-Before proposing an upstream Hermes PR, update the stock MCP content
-tests for the asynchronous renderers and refusal messages. The private
-review reported 18 failures across 43 stock MCP content tests with the
-proof patch applied.
+Apply `tests/integration/hermes_mcp_stock_tests.patch` alongside the proof
+patches to exercise the 43 stock Hermes MCP image, resource, and structured
+content tests. The test patch adapts direct renderer calls to await the
+result and updates refusal expectations. Successful cache-path tests
+inject a clean scanner verdict. The separate integration proof covers
+the protected ClamAV path.
 
 LINE refusals now produce an unavailable-attachment marker in the gateway
 event. The existing cache cleanup applies if cancellation occurs after the

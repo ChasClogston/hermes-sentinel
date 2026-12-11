@@ -1,0 +1,174 @@
+diff --git a/tests/tools/test_mcp_image_content.py b/tests/tools/test_mcp_image_content.py
+index b5bf211c4b2..886bd53f968 100644
+--- a/tests/tools/test_mcp_image_content.py
++++ b/tests/tools/test_mcp_image_content.py
+@@ -17,8 +17,18 @@ images natively.
+ from __future__ import annotations
+
++import asyncio
+ import base64
+ import json
+ from types import SimpleNamespace
+
++import pytest
++
++
++@pytest.fixture
++def clean_binary_scan(monkeypatch):
++    from sentinel import hermes_image_gate as gate
++
++    monkeypatch.setattr(gate, "_scan", lambda _: gate.ScanVerdict.CLEAN)
++
+
+ def _png_bytes():
+@@ -51,5 +61,5 @@ class TestMimeExtension:
+
+ class TestCacheMcpImageBlock:
+-    def test_returns_media_tag_for_valid_image_block(self, tmp_path, monkeypatch):
++    def test_returns_media_tag_for_valid_image_block(self, tmp_path, monkeypatch, clean_binary_scan):
+         """A well-formed ImageContent block with valid PNG bytes caches
+         to the image dir and the helper returns a ``MEDIA:<path>`` tag."""
+@@ -61,5 +71,5 @@ class TestCacheMcpImageBlock:
+             mimeType="image/png",
+         )
+-        tag = _cache_mcp_image_block(block)
++        tag = asyncio.run(_cache_mcp_image_block(block))
+         assert tag.startswith("MEDIA:"), f"expected MEDIA: tag, got {tag!r}"
+         # The cached file should be in Hermes' image cache dir
+@@ -84,5 +94,5 @@ class TestCacheMcpImageBlock:
+             mimeType="application/pdf",
+         )
+-        assert _cache_mcp_image_block(block) == ""
++        assert asyncio.run(_cache_mcp_image_block(block)) == ""
+
+     def test_returns_empty_when_block_has_no_data(self, tmp_path, monkeypatch):
+@@ -91,8 +101,8 @@ class TestCacheMcpImageBlock:
+
+         block = SimpleNamespace(data=None, mimeType="image/png")
+-        assert _cache_mcp_image_block(block) == ""
++        assert asyncio.run(_cache_mcp_image_block(block)) == ""
+
+
+-    def test_returns_empty_when_bytes_dont_look_like_an_image(self, tmp_path, monkeypatch):
++    def test_returns_empty_when_bytes_dont_look_like_an_image(self, tmp_path, monkeypatch, clean_binary_scan):
+         """``cache_image_from_bytes`` has a format sniff; if the claimed
+         ``image/png`` is actually an HTML error page, the cache raises and
+@@ -105,7 +115,7 @@ class TestCacheMcpImageBlock:
+             mimeType="image/png",
+         )
+-        assert _cache_mcp_image_block(block) == ""
++        assert asyncio.run(_cache_mcp_image_block(block)) == ""
+
+-    def test_handles_jpeg(self, tmp_path, monkeypatch):
++    def test_handles_jpeg(self, tmp_path, monkeypatch, clean_binary_scan):
+         """JPEG signature should also be accepted."""
+         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+@@ -118,9 +128,10 @@ class TestCacheMcpImageBlock:
+             mimeType="image/jpeg",
+         )
+-        tag = _cache_mcp_image_block(block)
++        tag = asyncio.run(_cache_mcp_image_block(block))
+         assert tag.startswith("MEDIA:")
+         assert tag.endswith(".jpg"), f"expected .jpg extension, got {tag!r}"
+
+
++@pytest.mark.usefixtures("clean_binary_scan")
+ class TestNativeImageAttach:
+     """An MCP tool registered the real way and dispatched through the registry hands a vision route the
+diff --git a/tests/tools/test_mcp_resource_content.py b/tests/tools/test_mcp_resource_content.py
+index b116a69400e..f3001acc449 100644
+--- a/tests/tools/test_mcp_resource_content.py
++++ b/tests/tools/test_mcp_resource_content.py
+@@ -6,4 +6,5 @@ tool results, so a PDF-returning MCP tool appeared to return metadata only.
+ """
+
++import asyncio
+ import base64
+ import json
+@@ -13,4 +14,11 @@ import pytest
+
+
++@pytest.fixture
++def clean_binary_scan(monkeypatch):
++    from sentinel import hermes_image_gate as gate
++
++    monkeypatch.setattr(gate, "_scan", lambda _: gate.ScanVerdict.CLEAN)
++
++
+ PDF_BYTES = b"%PDF-1.4 fake pdf payload for tests"
+
+@@ -42,8 +50,8 @@ def doc_cache(tmp_path, monkeypatch):
+
+ class TestRenderResourceBlock:
+-    def test_embedded_pdf_blob_is_materialized(self, doc_cache):
++    def test_embedded_pdf_blob_is_materialized(self, doc_cache, clean_binary_scan):
+         from tools.mcp_tool_content import _render_mcp_resource_block
+
+-        out = _render_mcp_resource_block(_embedded(_blob_resource(PDF_BYTES)), "slack")
++        out = asyncio.run(_render_mcp_resource_block(_embedded(_blob_resource(PDF_BYTES)), "slack"))
+         assert "saved to" in out
+         assert "application/pdf" in out
+@@ -59,17 +67,17 @@ class TestRenderResourceBlock:
+
+         res = SimpleNamespace(uri="x://y", mimeType="application/pdf", blob="!!!not-base64!!!", text=None)
+-        out = _render_mcp_resource_block(_embedded(res), "srv")
+-        assert "could not be decoded" in out
++        out = asyncio.run(_render_mcp_resource_block(_embedded(res), "srv"))
++        assert out == "[MCP binary attachment refused: invalid base64]"
+
+     def test_non_resource_block_returns_empty(self):
+         from tools.mcp_tool_content import _render_mcp_resource_block
+
+-        assert _render_mcp_resource_block(SimpleNamespace(type="text", text="hi"), "srv") == ""
++        assert asyncio.run(_render_mcp_resource_block(SimpleNamespace(type="text", text="hi"), "srv")) == ""
+
+-    def test_path_traversal_uri_is_neutralized(self, doc_cache):
++    def test_path_traversal_uri_is_neutralized(self, doc_cache, clean_binary_scan):
+         from tools.mcp_tool_content import _render_mcp_resource_block
+
+         res = _blob_resource(PDF_BYTES, uri="evil://host/../../etc/passwd")
+-        out = _render_mcp_resource_block(_embedded(res), "srv")
++        out = asyncio.run(_render_mcp_resource_block(_embedded(res), "srv"))
+         assert "saved to" in out
+         path = out.split("saved to ", 1)[1].split(" (", 1)[0]
+@@ -97,5 +105,5 @@ class TestPreDecodeSizeCap:
+         from tools import mcp_tool_content as _mcp_content
+
+-        monkeypatch.setattr(_mcp_content, "_MCP_RESOURCE_MAX_B64_CHARS", 16)
++        monkeypatch.setattr(_mcp_content, "_MCP_RESOURCE_MAX_BYTES", 12)
+         res = SimpleNamespace(
+             uri="x://y/big.pdf", mimeType="application/pdf",
+@@ -104,6 +112,6 @@ class TestPreDecodeSizeCap:
+         called = []
+         monkeypatch.setattr(base64, "b64decode", lambda *a, **k: called.append(1))
+-        out = _mcp_content._render_mcp_resource_block(_embedded(res), "srv")
+-        assert "too large" in out
++        out = asyncio.run(_mcp_content._render_mcp_resource_block(_embedded(res), "srv"))
++        assert out == "[MCP binary attachment refused: invalid or oversized encoded data]"
+         assert not called
+
+@@ -114,7 +122,7 @@ class TestAudioBlock:
+
+         block = SimpleNamespace(data=base64.b64encode(b"x").decode(), mimeType="application/pdf")
+-        assert _cache_mcp_audio_block(block) == ""
++        assert asyncio.run(_cache_mcp_audio_block(block)) == ""
+
+-    def test_audio_block_cached_as_media(self, tmp_path, monkeypatch):
++    def test_audio_block_cached_as_media(self, tmp_path, monkeypatch, clean_binary_scan):
+         from gateway.platforms import base
+         from tools.mcp_tool_content import _cache_mcp_audio_block
+@@ -125,5 +133,5 @@ class TestAudioBlock:
+             mimeType="audio/wav",
+         )
+-        out = _cache_mcp_audio_block(block)
++        out = asyncio.run(_cache_mcp_audio_block(block))
+         assert out.startswith("MEDIA:")
+
+@@ -138,5 +146,5 @@ class TestToolResultLoopOrdering:
+             mimeType="application/pdf",
+         )
+-        assert _cache_mcp_image_block(block) == ""
++        assert asyncio.run(_cache_mcp_image_block(block)) == ""
+
+
+# End of stock test patch
