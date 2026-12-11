@@ -46,7 +46,9 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
         self.cache = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.request = stack.enter_context(patch("tools.url_safety.is_safe_url", return_value=True))
         stack.enter_context(patch("tools.website_policy.check_website_access", return_value=None))
-        stack.enter_context(patch.object(vision_tools, "check_website_access", return_value=None))
+        self.website_policy = stack.enter_context(
+            patch.object(vision_tools, "check_website_access", return_value=None)
+        )
         self.video_preflight = stack.enter_context(
             patch.object(vision_tools, "_validate_image_url_async", return_value=True)
         )
@@ -148,6 +150,18 @@ class RemoteImageTest(unittest.IsolatedAsyncioTestCase):
         scanner.assert_called_once()
         self.assertEqual(owned, [prepared])
         self.assertEqual(prepared.read_bytes(), original)
+
+    async def test_video_website_policy_blocks_before_fetch(self):
+        self.website_policy.return_value = {"message": "Blocked by website policy"}
+        owned = []
+        with patch.object(gate, "_scan") as scanner:
+            with self.assertRaisesRegex(PermissionError, "website policy"):
+                await vision_tools._materialize_video(VIDEO_URL, None, owned)
+        self.website_policy.assert_called_once_with(VIDEO_URL)
+        self.client.assert_not_called()
+        scanner.assert_not_called()
+        self.cache_dir.assert_not_called()
+        self.assertEqual(owned, [])
 
     async def test_video_size_encoding_policy_and_scan_fail_closed(self):
         owned = []

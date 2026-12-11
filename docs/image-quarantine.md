@@ -53,7 +53,7 @@ encoding, and limits the actual streamed bytes to the smaller of the Hermes
 cap and 8 MiB. The image proof accepts JPEG and PNG and exercises the
 existing bounded raster decoder with Pillow installed.
 
-The proof admits one remote image or video request per process and refuses additional
+The proof admits one remote image, video, or LINE attachment per process and refuses additional
 requests while that slot is occupied. Its 45-second deadline covers fetch
 and scan. An in-flight scanner retains the slot after cancellation until it
 finishes, and the canceled call cannot deliver its result.
@@ -79,3 +79,18 @@ releases the bytes to the calling task for the first cache write. Local
 video and messaging attachments remain outside this proof.
 
 The stock Sentinel plugin leaves Hermes runtime files untouched.
+
+### Isolated LINE attachment proof
+
+Apply `tests/integration/hermes_line_attachment.patch` to the same pinned
+Hermes checkout. It covers LINE's common inbound fetch for images, audio,
+video, and documents. The authorized LINE endpoint is fixed and authenticated
+redirects are refused. The adapter requests identity encoding and enforces the
+8 MiB ceiling while streaming, before the shared 45-second fetch-and-scan
+deadline can release any bytes. The adapter's existing cache handlers receive
+the exact scanned bytes. A canceled cache writer's output is discarded.
+
+Run `tests/integration/hermes_line_attachment.py` in the same disposable
+environment. The proof uses a fixture LINE response and the actual document
+cache and gateway event. With the protected scanner variables set, the clean
+case uses ClamAV. No LINE account or credentials are needed.
