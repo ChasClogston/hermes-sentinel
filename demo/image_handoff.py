@@ -9,7 +9,14 @@ from contextlib import closing
 from threading import Event
 from typing import TypeVar
 
-from sentinel.image_quarantine import QuarantineError, ScanQueue, ScanVerdict, quarantine_image
+from sentinel.image_quarantine import (
+    MAX_BYTES,
+    DownloadKind,
+    QuarantineError,
+    ScanQueue,
+    ScanVerdict,
+    quarantine_download,
+)
 
 _Result = TypeVar("_Result")
 _REQUEST_CAPACITY = 3  # One active scan and two waiters.
@@ -39,6 +46,9 @@ class ImageHandoffRehearsal:
         self, download: Callable[[], Iterable[bytes]],
         scan: Callable[[bytes], ScanVerdict],
         consume: Callable[[bytes], _Result],
+        *,
+        kind: DownloadKind = DownloadKind.IMAGE,
+        max_bytes: int = MAX_BYTES,
     ) -> _Result:
         if asyncio.get_running_loop() is not self._loop or self._closed:
             raise QuarantineError("Image handoff unavailable")
@@ -77,7 +87,9 @@ class ImageHandoffRehearsal:
 
         def stage() -> bytes:
             with closing(chunks()) as source:
-                return quarantine_image(source, scan=guarded_scan, queue=self._queue)
+                return quarantine_download(
+                    source, kind=kind, scan=guarded_scan, max_bytes=max_bytes, queue=self._queue,
+                )
 
         worker = self._loop.run_in_executor(self._executor, stage)
         self._pending[worker] = abandon
@@ -93,6 +105,11 @@ class ImageHandoffRehearsal:
         except TimeoutError:
             abandon.set()
             raise QuarantineError("Image handoff deadline expired") from None
+        finally:
+            # An already-finished future can return without giving its done
+            # callback a turn. Free that slot before another immediate call.
+            if worker.done():
+                self._pending.pop(worker, None)
         # A finished worker may already have left _pending when close()
         # marks requests abandoned. Shutdown still forbids delivery.
         if self._closed:

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from demo.image_handoff import ImageHandoffRehearsal
-from sentinel.image_quarantine import QuarantineError, ScanVerdict
+from sentinel.image_quarantine import MAX_BYTES, DownloadKind, QuarantineError, ScanVerdict
 
 
 class ImageHandoffTests(unittest.IsolatedAsyncioTestCase):
@@ -56,6 +56,38 @@ class ImageHandoffTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(QuarantineError, "^Image download did not complete$"):
             await runner.run(truncated, lambda _: self.fail("scanned incomplete stream"), cache.append)
         self.assertEqual(cache, [])
+
+    async def test_non_image_downloads_use_the_same_scan_and_release_boundary(self):
+        runner = self.harness()
+        for kind in (DownloadKind.VIDEO, DownloadKind.ATTACHMENT, DownloadKind.MCP_BINARY):
+            with self.subTest(kind=kind):
+                scanned = []
+
+                def scan(payload):
+                    scanned.append(payload)
+                    return ScanVerdict.CLEAN
+
+                delivered = await runner.run(
+                    lambda: [b"ab", b"cd"], scan, lambda payload: payload, kind=kind, max_bytes=4,
+                )
+                self.assertEqual(delivered, b"abcd")
+                self.assertIs(delivered, scanned[0])
+
+                with self.assertRaisesRegex(QuarantineError, "exceeds quarantine size limit"):
+                    await runner.run(
+                        lambda: [b"ab", b"cde"], self.fail, self.fail, kind=kind, max_bytes=4,
+                    )
+                with self.assertRaisesRegex(QuarantineError, "scanner did not return a clean verdict"):
+                    await runner.run(
+                        lambda: [b"abcd"], lambda _: ScanVerdict.UNAVAILABLE, self.fail, kind=kind,
+                    )
+
+    async def test_configured_size_cannot_exceed_scanner_limit(self):
+        runner = self.harness()
+        with self.assertRaisesRegex(QuarantineError, "Invalid quarantine size limit"):
+            await runner.run(
+                self.fail, self.fail, self.fail, kind=DownloadKind.VIDEO, max_bytes=MAX_BYTES + 1,
+            )
 
     async def test_canceled_scan_keeps_slot_until_exit_never_delivers(self):
         runner = self.harness()

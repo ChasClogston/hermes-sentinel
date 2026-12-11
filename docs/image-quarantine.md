@@ -1,4 +1,4 @@
-# Draft: local image quarantine
+# Draft: Hermes download quarantine
 
 This is a component, not a registered or deployed Hermes integration. Sentinel's pre-tool hook sees the URL and authorization decision, not the downloaded bytes. Existing remote-image approvals and Hermes URL protections are unchanged. Do not enable a broad private-network exception for this component.
 
@@ -30,7 +30,41 @@ The process must accept ClamAV's two-day definition freshness check, enable imag
 
 ## Integration and policy gates
 
-- Introduce a supported pre-consumption Hermes handoff. Test it first on URL-based image downloads, then inventory and explicitly migrate other Hermes-managed files (video, messaging attachments and binary tool output). Uncovered paths must be identified and must not be advertised as protected. Add per-type size limits before expanding coverage.
+- Call `quarantine_download` with a lazy stream and a `DownloadKind` selected by the entry point. Every kind defaults to the existing 8 MiB scanner ceiling. A caller may lower its cap and must keep any tighter runtime limit. Files larger than the effective cap fail closed, including videos and attachments. Envelope sizes, decoding costs, and per-format limits still belong to the runtime. The category identifies the source path and does not establish the file format. `quarantine_image` remains the image entry point.
+- Introduce a supported, fail-closed Hermes handoff before downloaded bytes reach a cache, decoder, provider, or final file destination. Share a single admission queue across enabled routes. Keep this integration disabled until the actual runtime meets the validation gates below.
 - A general-purpose shell with unrestricted network access is not covered. A future shell rollout would need enforced network isolation and a dedicated download path through quarantine. Checking command names or watching output folders cannot guarantee coverage. Gate existing non-shell inputs that need processing separately from any shell decision.
 - Verify one clean, rejected, timeout, and scanner-unavailable case in the actual runtime before any decoding, preview, forwarding, or final file placement. Test with benign fixtures and synthetic verdicts. Confirm both macOS and Linux support independently.
 - Any preapproved device exception stays off until the actual connected destination can be restricted and unapproved redirects refused without relaxing existing network controls. Approval is separate from file screening.
+
+| Hermes path | Proposed scan boundary |
+| --- | --- |
+| URL images and video in `tools/vision_tools.py` | Inside `_download_media`, before staging is promoted or passed to image or video preparation. Preserve Hermes URL checks and redirect handling. |
+| Gateway platform attachments | At the adapter's download boundary, before `gateway/platforms/media_cache.py` writes the cache. Audit adapter-specific clients such as LINE for paths that never reach that cache. |
+| Session ingress in `gateway/session_ingress_media.py` | Before an attachment is admitted or handed to native media capture. For an attachment already downloaded by a gateway adapter, reuse a verdict only if it is bound to the exact immutable bytes. |
+| MCP binary results | In the pinned runtime's `tools/mcp_tool_content.py`, after bounded base64 decoding and before cache writes for image and audio blocks and embedded resource blobs. Keep the existing encoded-size checks and confirm the call sites again when updating the Hermes pin. |
+
+### Isolated remote image proof
+
+`tests/integration/hermes_remote_image.patch` targets Hermes commit
+`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` for a disposable checkout.
+It puts the scan in the HTTP image resolver before MIME detection or cache
+writes. The resolver retains its URL and redirect checks, requests identity
+encoding, and limits the actual streamed bytes to the smaller of the Hermes
+cap and 8 MiB. The proof accepts JPEG and PNG and exercises the existing
+bounded raster decoder with Pillow installed. Direct video download uses
+its existing route.
+
+The proof admits one remote request per process and refuses additional
+requests while that slot is occupied. Its 45-second deadline covers fetch
+and scan. An in-flight scanner retains the slot after cancellation until it
+finishes, and the canceled call cannot deliver its result.
+
+Run `tests/integration/hermes_remote_image.py` against the patched checkout
+with both repository roots on `PYTHONPATH` and a disposable `HERMES_HOME`.
+The test uses an HTTP fixture and does not call a model. To exercise ClamAV,
+run unprivileged with `SENTINEL_CLAMSCAN`, `SENTINEL_CLAMAV_DATABASE`, and
+`SENTINEL_CLAMAV_CERTS` pointing at the protected scanner layout above.
+Set `SENTINEL_TEST_LIVE_HTTPS=1` to fetch the pinned public Hermes favicon
+through the real HTTPS client and compare the scanned and prepared bytes
+against the Git blob ID.
+The stock Sentinel plugin leaves Hermes runtime files untouched.

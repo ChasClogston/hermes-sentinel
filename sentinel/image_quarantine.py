@@ -1,4 +1,4 @@
-"""Draft local quarantine gate; not registered as a Hermes tool or hook."""
+"""Quarantine gates for Hermes-managed byte streams."""
 from __future__ import annotations
 
 import math
@@ -28,6 +28,15 @@ class QuarantineError(ValueError):
     """Safe to surface without URL, payload, or scanner response."""
 
 
+class DownloadKind(Enum):
+    """Source category selected by the Hermes entry point."""
+
+    IMAGE = "image"
+    VIDEO = "video"
+    ATTACHMENT = "attachment"
+    MCP_BINARY = "mcp_binary"
+
+
 class ScanQueue:
     """One active quarantine operation and a small, time-limited FIFO.
 
@@ -50,7 +59,7 @@ class ScanQueue:
         with self._condition:
             if self._active or self._waiting:
                 if len(self._waiting) >= self._max_waiting:
-                    raise QuarantineError("Image quarantine queue is full")
+                    raise QuarantineError("Quarantine queue is full")
                 ticket = object()
                 self._waiting.append(ticket)
                 deadline = time.monotonic() + self._wait_seconds
@@ -59,7 +68,7 @@ class ScanQueue:
                     while True:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise QuarantineError("Image quarantine queue wait expired")
+                            raise QuarantineError("Quarantine queue wait expired")
                         if not self._active and self._waiting[0] is ticket:
                             self._waiting.popleft()
                             claimed = True
@@ -193,34 +202,57 @@ def quarantine_image(
     scan: Callable[[bytes], ScanVerdict],
     queue: ScanQueue = _SCAN_QUEUE,
 ) -> bytes:
-    """Release only a bounded, immutable snapshot with an explicit clean scan."""
+    """Scan an image while preserving the existing image byte limit."""
+    return quarantine_download(chunks, kind=DownloadKind.IMAGE, scan=scan, queue=queue)
+
+
+def quarantine_download(
+    chunks: Iterable[bytes],
+    *,
+    kind: DownloadKind,
+    scan: Callable[[bytes], ScanVerdict],
+    max_bytes: int = MAX_BYTES,
+    queue: ScanQueue = _SCAN_QUEUE,
+) -> bytes:
+    """Release the exact scanned bytes after a clean verdict.
+
+    Callers provide a lazy stream and can lower the scanner's per-file cap
+    for their entry point. The cap applies to accumulated bytes.
+    """
+    if not isinstance(kind, DownloadKind):
+        raise QuarantineError("Invalid quarantine download kind")
+    if type(max_bytes) is not int or not 0 < max_bytes <= MAX_BYTES:
+        raise QuarantineError("Invalid quarantine size limit")
+    label = "Image" if kind is DownloadKind.IMAGE else "File"
     with queue.admit():
-        return _quarantine_one(chunks, scan)
+        return _quarantine_one(chunks, scan, max_bytes, label)
 
 
-def _quarantine_one(chunks: Iterable[bytes], scan: Callable[[bytes], ScanVerdict]) -> bytes:
+def _quarantine_one(
+    chunks: Iterable[bytes], scan: Callable[[bytes], ScanVerdict], max_bytes: int, label: str,
+) -> bytes:
     buffer = bytearray()
     try:
         for part in chunks:
             if not isinstance(part, bytes):
-                raise QuarantineError("Invalid image download")
-            if len(buffer) + len(part) > MAX_BYTES:
-                raise QuarantineError("Image download exceeds quarantine size limit")
+                raise QuarantineError(f"Invalid {label.lower()} download")
+            if len(buffer) + len(part) > max_bytes:
+                raise QuarantineError(f"{label} download exceeds quarantine size limit")
             buffer.extend(part)
     except QuarantineError:
         raise
     except Exception:
-        raise QuarantineError("Image download did not complete") from None
+        raise QuarantineError(f"{label} download did not complete") from None
     if not buffer:
-        raise QuarantineError("Empty image download")
+        raise QuarantineError(f"Empty {label.lower()} download")
     snapshot = bytes(buffer)
     del buffer
     try:
         verdict = scan(snapshot)
     except Exception:
-        raise QuarantineError("Image scanner unavailable") from None
+        raise QuarantineError(f"{label} scanner unavailable") from None
     if verdict is ScanVerdict.DETECTED:
-        raise QuarantineError("Image scanner detected a threat")
+        raise QuarantineError(f"{label} scanner detected a threat")
     if verdict is not ScanVerdict.CLEAN:
-        raise QuarantineError("Image scanner did not return a clean verdict")
+        raise QuarantineError(f"{label} scanner did not return a clean verdict")
     return snapshot
