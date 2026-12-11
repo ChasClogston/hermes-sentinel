@@ -24,7 +24,9 @@ MAX_SESSIONS = 200
 MAX_SECONDS = 2.0
 _PAGE_SIZE = 32
 _FIELDS = ('allowed', 'pending', 'blocked', 'unclassified', 'network_request',
-           'network_upload', 'test_execution', 'file_read', 'file_search', 'web_read', 'unknown', 'skipped', 'outside_window',
+           'network_upload', 'test_execution', 'file_read', 'file_search', 'web_read',
+           'file_write', 'skill_read', 'image_read', 'terminal_read', 'terminal_exec',
+           'unknown', 'skipped', 'outside_window',
            'examined', 'messages', 'sessions', 'databases_skipped', 'limited',
            'complete', 'finished')
 
@@ -386,6 +388,8 @@ def display_replay(result: dict[str, int], days: int = 14) -> str:
             ('Network requests', 'network_request'), ('Network uploads', 'network_upload'),
             ('Test executions', 'test_execution'), ('File reads', 'file_read'),
             ('File searches', 'file_search'), ('Web reads', 'web_read'),
+            ('File writes', 'file_write'), ('Skill views', 'skill_read'), ('Image reads', 'image_read'),
+            ('Read-only commands', 'terminal_read'), ('Other commands', 'terminal_exec'),
             ('Unknown operations', 'unknown'),
             ('Malformed calls skipped', 'skipped'), ('Outside window or undated', 'outside_window'),
             ('Databases skipped', 'databases_skipped')]

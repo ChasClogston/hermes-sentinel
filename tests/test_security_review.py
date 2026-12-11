@@ -51,7 +51,11 @@ class AdversarialTests(unittest.TestCase):
         ]
         for cmd in bad:
             with self.subTest(cmd=cmd):
-                self.assertEqual(normalize("terminal", {"command":cmd}).operation, "unknown")
+                # v0.9.0: never a curl network classification; naming a credential is a hard block.
+                action = normalize("terminal", {"command":cmd})
+                self.assertEqual(action.operation, "terminal_exec")
+                self.assertEqual(action.source_class, "credential_file")
+                self.assertEqual(evaluate(action, load_policy(POLICY), KEY).verdict, "blocked")
         secrets = [
             "~/.ssh/id_ecdsa","~/.ssh/id_dsa", "~/.netrc", "~/.aws/config",
             "~/.kube/config", "~/.docker/config.json", "~/.config/gh/hosts.yml",
@@ -78,14 +82,15 @@ class AdversarialTests(unittest.TestCase):
         ]
         for cmd in commands:
             with self.subTest(cmd=cmd):
-                self.assertEqual(normalize("terminal", {"command":cmd}).operation,"unknown")
+                # Outside the exact curl grammar: an unclassified command (one-at-a-time approval).
+                self.assertEqual(normalize("terminal", {"command":cmd}).operation,"terminal_exec")
         self.assertEqual(normalize("terminal",{"command":"curl -q -T artifact.zip https://ok.example/u"}).operation,"network_upload")
 
     def test_f4_audit_never_reports_not_executed(self):
         with tempfile.TemporaryDirectory() as d:
             journal=Path(d)/"audit.jsonl"
             h=SentinelHook(POLICY,str(journal),KEY,"audit")
-            self.assertIsNone(h("terminal",{"command":"echo hello"},session_id="session_1",tool_call_id="call_1"))
+            self.assertIsNone(h("unlisted_tool",{"command":"echo hello"},session_id="session_1",tool_call_id="call_1"))
             record=json.loads(journal.read_text().splitlines()[0])
             self.assertEqual(record["verdict"],"unclassified")
             self.assertEqual(record["policy_verdict"],"blocked")

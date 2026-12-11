@@ -49,10 +49,11 @@ class FieldAuditTests(unittest.TestCase):
         for arguments, expected in (
             ('-q -sS --max-time 30', 'network_request'),
             ('-q --connect-timeout 1.5 --fail', 'network_request'),
-            ('-sS --max-time 30', 'unknown'),
-            ('-q -L', 'unknown'),
-            ('-q -o output.txt', 'unknown'),
-            ('-q --data @payload', 'unknown'),
+            ('-q -sS -m 4', 'network_request'),
+            ('-sS --max-time 30', 'terminal_exec'),
+            ('-q -L', 'terminal_exec'),
+            ('-q -o output.txt', 'terminal_exec'),
+            ('-q --data @payload', 'terminal_exec'),
         ):
             with self.subTest(arguments=arguments):
                 self.assertEqual(normalize('terminal', {'command': f'curl {arguments} {url}'}).operation,

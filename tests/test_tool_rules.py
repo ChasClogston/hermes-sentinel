@@ -58,10 +58,14 @@ class ToolRuleTests(unittest.TestCase):
             self.assertIsNone(hook('secret_request', {'anything': 'PRIVATE_CANARY'}))
             self.assertEqual(hook('write_file', {})['action'], 'block')
             path.write_text(json.dumps({'version':1,'rules':[self.rule('require_approval')]}))
-            result = hook('read_file', args)
+            with patch('sentinel.audit_detail._redactor', return_value=lambda text, **kw: text):
+                result = hook('read_file', args)
+                unknown = hook('secret_request', {'anything': 'PRIVATE_CANARY'})
             self.assertEqual(result['action'], 'approve')
-            self.assertIn('whole tool', result['message'])
-            self.assertNotIn('PRIVATE_CANARY', result['message'])
+            self.assertIn(args['path'], result['message'])
+            self.assertEqual(unknown['action'], 'approve')
+            self.assertIn('whole tool', unknown['message'])
+            self.assertNotIn('PRIVATE_CANARY', result['message'] + unknown['message'])
             journal = (Path(d)/'audit.jsonl').read_text()
             self.assertNotIn('PRIVATE_CANARY', journal)
             # Tool names are recorded for policy review (PR #9) only when Hermes's registry knows them

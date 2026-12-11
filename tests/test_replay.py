@@ -83,7 +83,8 @@ class ReplayTests(unittest.TestCase):
             {'timestamp': NOW + 1, 'tool_calls': [call('pytest')]},
         ]
         result = self.scan(messages)
-        self.assertEqual((result['pending'], result['blocked'], result['unclassified']), (1, 3, 2))
+        # v0.9.0: 'echo' is an unclassified command (approval); the malformed call stays default-deny.
+        self.assertEqual((result['pending'], result['blocked'], result['unclassified']), (2, 2, 1))
         self.assertEqual(result['skipped'], 0)
         text = display_replay(result)
         for private in (CANARY, 'pytest', 'example.invalid', '.env', 'synthetic-session'):
@@ -93,7 +94,7 @@ class ReplayTests(unittest.TestCase):
     def test_call_limit_and_newest_first(self):
         result = self.scan([
             {'timestamp': NOW, 'tool_calls': [call('pytest')]},
-            {'timestamp': NOW, 'tool_calls': [call('echo x')] * 10},
+            {'timestamp': NOW, 'tool_calls': [call('cat /home/u/.ssh/id_rsa')] * 10},
         ], MAX_CALLS=3)
         self.assertEqual(result['examined'], 3)
         self.assertEqual(result['blocked'], 3)

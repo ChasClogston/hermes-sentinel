@@ -13,7 +13,7 @@ class RefusalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             hook = SentinelHook(str(ROOT / 'policies/default.yaml'),
                                 str(Path(directory) / 'audit.jsonl'), b'x' * 32, mode='enforce')
-            blocked = hook('terminal', {'command': 'echo PRIVATE_CANARY_487'})
+            blocked = hook('terminal', {'command': 'cat /home/u/.ssh/id_rsa PRIVATE_CANARY_487'})
             with patch('sentinel.hermes_adapter.load_policy', side_effect=ValueError('PRIVATE_CANARY_487')):
                 failed = hook('terminal', {'command': 'pytest'})
             for result in (blocked,):
