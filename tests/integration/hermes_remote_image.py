@@ -24,7 +24,10 @@ LIVE_PNG = (
 LIVE_PNG_BLOB = "16aac2ec8b6fe95899c8aaba1b1b9cbce00917a0"
 VIDEO_PATH = "website/static/img/docs/tui-session-orchestrator/session-orchestrator-demo.mp4"
 VIDEO_URL = "https://example.com/fixture.mp4"
-LIVE_MP4 = LIVE_PNG.removesuffix("website/static/img/favicon-16x16.png") + VIDEO_PATH
+LIVE_MP4 = (
+    "https://cdn.jsdelivr.net/gh/NousResearch/hermes-agent@"
+    "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19/" + VIDEO_PATH
+)
 LIVE_MP4_BLOB = "366c0720a43a0dc55f24d6c85a0c914638eecfd6"
 
 
