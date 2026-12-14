@@ -1,5 +1,5 @@
 diff --git a/plugins/platforms/signal/adapter.py b/plugins/platforms/signal/adapter.py
-index 8f21db746e7..ef8f707f837 100644
+index 8f21db746e7..01192a2d800 100644
 --- a/plugins/platforms/signal/adapter.py
 +++ b/plugins/platforms/signal/adapter.py
 @@ -401,6 +401,7 @@ class SignalAdapter(BasePlatformAdapter):
@@ -26,7 +26,7 @@ index 8f21db746e7..ef8f707f837 100644
 +                text = ((text or "") + "\n[Signal attachment unavailable]").strip()
          # Skip contentless envelopes (profile key updates, empty messages) that still carry a
          # dataMessage wrapper — otherwise msg='' triggers a full agent turn.
-@@ -579,18 +582,33 @@ class SignalAdapter(BasePlatformAdapter):
+@@ -579,21 +582,45 @@ class SignalAdapter(BasePlatformAdapter):
      async def _fetch_attachment(self, attachment_id: str) -> tuple:
          """Fetch an attachment via JSON-RPC and cache it. Returns (path, ext)."""
 -        result = await self._rpc("getAttachment", {"account": self.account, "id": attachment_id})
@@ -70,7 +70,20 @@ index 8f21db746e7..ef8f707f837 100644
 +                ext = remuxed[1]
          cache = (cache_image_from_bytes_async if _is_image_ext(ext)
                   else cache_audio_from_bytes_async if _is_audio_ext(ext) else cache_document_from_bytes_async)
-@@ -609,4 +627,19 @@ class SignalAdapter(BasePlatformAdapter):
+-        return await cache(raw_data, ext), ext
++        writer = asyncio.create_task(cache(raw_data, ext))
++        try:
++            return await asyncio.shield(writer), ext
++        except asyncio.CancelledError:
++            def discard(completed: asyncio.Task) -> None:
++                with suppress(Exception, asyncio.CancelledError):
++                    Path(completed.result()).unlink(missing_ok=True)
++
++            writer.add_done_callback(discard)
++            raise
+
+     async def _rpc(self, method: str, params: dict, rpc_id: str | None = None, *, log_failures: bool = True,
+@@ -609,4 +636,19 @@ class SignalAdapter(BasePlatformAdapter):
          fail_level = logging.WARNING if log_failures else logging.DEBUG
          try:
 +            if method == "getAttachment":

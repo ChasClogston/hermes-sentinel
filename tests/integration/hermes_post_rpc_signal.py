@@ -162,6 +162,39 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         self.writers[1].assert_not_awaited()
 
 
+    async def test_cancel_during_cache_removes_late_file(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        entered, release, written = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        with TemporaryDirectory() as root:
+            path = Path(root) / "attachment"
+
+            async def write(*args):
+                entered.set()
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    # A thread-backed cache write can finish after its await is canceled.
+                    await release.wait()
+                path.write_bytes(b"abc")
+                written.set()
+                return str(path)
+
+            self.writers[2].side_effect = write
+            with patch.object(gate, "_scan", return_value=ScanVerdict.CLEAN):
+                fetch = asyncio.create_task(self.fetch("YWJj"))
+                await asyncio.wait_for(entered.wait(), 2)
+                fetch.cancel()
+                try:
+                    await asyncio.sleep(0)
+                finally:
+                    release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await fetch
+                await asyncio.wait_for(written.wait(), 2)
+                self.assertFalse(path.exists())
+
     async def test_streamed_rpc_bounds_and_identity(self):
         import httpx
         payload = json.dumps({"result": {"data": "YWJj"}}).encode()
