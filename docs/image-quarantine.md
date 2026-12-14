@@ -53,7 +53,7 @@ encoding, and limits the actual streamed bytes to the smaller of the Hermes
 cap and 8 MiB. The image proof accepts JPEG and PNG and exercises the
 existing bounded raster decoder with Pillow installed.
 
-The proof admits one remote image, video, LINE attachment, or MCP binary block per process.
+The proof admits one remote image, video, LINE or Signal attachment, or MCP binary block per process.
 One more request can wait for up to 15 seconds. A full
 queue or expired wait produces a refusal. Its 45-second deadline covers admission, fetch
 and scan. An in-flight scanner retains the slot after cancellation until it
@@ -110,8 +110,14 @@ structured data are outside its scope.
 
 The proof reduces the limit for embedded resources and binary
 `resources/read` results from 50 MiB to 8 MiB. Strict base64 validation
-also refuses newline-wrapped input. Rendering runs within the MCP tool
-timeout, so validate timeout margins for tools that can change server state.
+also refuses newline-wrapped input. The RPC deadline ends once dispatch receives the server reply.
+A separate 45-second budget covers local rendering of the entire reply,
+including all attachment waits and scans. Post-reply exceptions and
+interrupts produce a completed-RPC notice instructing the caller to avoid automatic retries.
+Completion means the server replied, not that a requested change succeeded.
+A normal refusal keeps other text. Earlier individually cleared files may
+already have been cached if a later block expires. This cannot resolve
+an interrupted RPC before the reply arrives or an independent client timeout.
 
 The isolated setting is based on 10 protected ClamAV runs per fixture in
 disposable Linux on Studio. The observed p95 was 10.808 seconds for a
@@ -128,3 +134,29 @@ the protected ClamAV path.
 LINE refusals now produce an unavailable-attachment marker in the gateway
 event. The existing cache cleanup applies if cancellation occurs after the
 adapter finishes writing but while the gateway is accepting the event.
+
+
+### Signal and post-reply isolation
+
+In a fresh disposable checkout of the same Hermes pin, apply
+`tests/integration/hermes_mcp_binary.patch` and
+`tests/integration/hermes_signal_attachment.patch`. Put the Sentinel
+and Hermes roots on PYTHONPATH and set HERMES_HOME to an empty temporary
+directory. Run `python tests/integration/hermes_post_rpc_signal.py`
+from Sentinel. For Hermes tests also apply both stock test patches
+(MCP and Signal). These supply clean verdicts to existing success fixtures.
+
+Only inbound signal-cli getAttachment is covered. Admission precedes
+the RPC. Reject nonidentity response encodings. The JSON envelope is
+limited to the base64 ceiling plus 64 KiB. Reject malformed base64
+and cap decoded bytes at 8 MiB even when metadata understates the size.
+This tightens the former Signal 100 MiB inbound metadata limit.
+Check images, audio and documents before type inspection or caching.
+Scan remuxed AAC output separately before caching. Remux work itself
+is outside both scans and their deadlines. Missing attachments leave
+a visible marker. This boundary cannot control storage by signal-cli
+before Hermes obtains the bytes.
+
+These tests use local fixtures, simulated scanner verdicts and mocked
+Signal transport. Exercise the real adapter, scanner and cancellation
+under load before considering any rollout. No trusted-host exception.

@@ -1,0 +1,92 @@
+diff --git a/plugins/platforms/signal/adapter.py b/plugins/platforms/signal/adapter.py
+index 8f21db746e7..ef8f707f837 100644
+--- a/plugins/platforms/signal/adapter.py
++++ b/plugins/platforms/signal/adapter.py
+@@ -401,6 +401,7 @@ class SignalAdapter(BasePlatformAdapter):
+             if not att_id:
+                 continue
+-            if att_size > SIGNAL_MAX_ATTACHMENT_SIZE:
+-                logger.warning("Signal: attachment too large (%d bytes), skipping", att_size)
++            from sentinel.image_quarantine import MAX_BYTES
++            if not isinstance(att_size, int) or att_size < 0 or att_size > min(MAX_BYTES, SIGNAL_MAX_ATTACHMENT_SIZE):
++                logger.warning("Signal: invalid attachment size, skipping")
+                 continue
+             try:
+@@ -410,5 +411,5 @@ class SignalAdapter(BasePlatformAdapter):
+                     media_types.append(att.get("contentType") or _ext_to_mime(ext))
+             except Exception:
+-                logger.exception("Signal: failed to fetch attachment %s", att_id)
++                logger.warning("Signal: attachment unavailable")
+         return media_urls, media_types
+
+@@ -461,4 +462,6 @@ class SignalAdapter(BasePlatformAdapter):
+         if attachments_data and not getattr(self, "ignore_attachments", False):
+             media_urls, media_types = await self._collect_attachments(attachments_data)
++            if len(media_urls) < len(attachments_data):
++                text = ((text or "") + "\n[Signal attachment unavailable]").strip()
+         # Skip contentless envelopes (profile key updates, empty messages) that still carry a
+         # dataMessage wrapper — otherwise msg='' triggers a full agent turn.
+@@ -579,18 +582,33 @@ class SignalAdapter(BasePlatformAdapter):
+     async def _fetch_attachment(self, attachment_id: str) -> tuple:
+         """Fetch an attachment via JSON-RPC and cache it. Returns (path, ext)."""
+-        result = await self._rpc("getAttachment", {"account": self.account, "id": attachment_id})
+-        if not result:
+-            return None, ""
+-        if isinstance(result, dict):  # signal-cli returns {"data": "base64..."}
+-            result = result.get("data")
+-            if not result:
+-                logger.warning("Signal: attachment response missing 'data' key")
+-                return None, ""
+-        raw_data = base64.b64decode(result)
++        from sentinel.hermes_image_gate import verified_remote_media
++        from sentinel.image_quarantine import DownloadKind, MAX_BYTES, QuarantineError
++
++        limit = min(MAX_BYTES, SIGNAL_MAX_ATTACHMENT_SIZE)
++
++        async def download():
++            result = await self._rpc("getAttachment", {"account": self.account, "id": attachment_id})
++            data = result.get("data") if isinstance(result, dict) else result
++            if not isinstance(data, str) or len(data) > 4 * ((limit + 2) // 3):
++                raise QuarantineError("Missing or oversized Signal attachment")
++            try:
++                payload = base64.b64decode(data, validate=True)
++            except ValueError:
++                raise QuarantineError("Invalid Signal attachment encoding") from None
++            if len(payload) > limit:
++                raise QuarantineError("Oversized Signal attachment")
++            return payload
++
++        raw_data = await verified_remote_media(download, kind=DownloadKind.ATTACHMENT)
+         ext = _guess_extension(raw_data)
+         # Android voice notes are raw ADTS AAC, which Whisper-style STT rejects; remux losslessly
+         # to .m4a. Without ffmpeg the raw file is cached as-is (no downstream remux fallback).
+         if ext == ".aac":
+-            raw_data, ext = (await asyncio.to_thread(_remux_aac_to_m4a, raw_data)) or (raw_data, ext)
++            remuxed = await asyncio.to_thread(_remux_aac_to_m4a, raw_data)
++            if remuxed:
++                async def transformed():
++                    return remuxed[0]
++                raw_data = await verified_remote_media(transformed, kind=DownloadKind.ATTACHMENT)
++                ext = remuxed[1]
+         cache = (cache_image_from_bytes_async if _is_image_ext(ext)
+                  else cache_audio_from_bytes_async if _is_audio_ext(ext) else cache_document_from_bytes_async)
+@@ -609,4 +627,19 @@ class SignalAdapter(BasePlatformAdapter):
+         fail_level = logging.WARNING if log_failures else logging.DEBUG
+         try:
++            if method == "getAttachment":
++                from sentinel.image_quarantine import MAX_BYTES, QuarantineError
++                bound = 4 * ((min(MAX_BYTES, SIGNAL_MAX_ATTACHMENT_SIZE) + 2) // 3) + 65536
++                async with self.client.stream("POST", f"{self.http_url}/api/v1/rpc", json=payload,
++                                              headers={"Accept-Encoding": "identity"}, timeout=timeout) as response:
++                    response.raise_for_status()
++                    if response.headers.get("content-encoding", "identity").lower() != "identity":
++                        raise QuarantineError("Encoded Signal response refused")
++                    body = bytearray()
++                    async for chunk in response.aiter_raw():
++                        if len(body) + len(chunk) > bound:
++                            raise QuarantineError("Oversized Signal response")
++                        body.extend(chunk)
++                    message = json.loads(body)
++                    return None if "error" in message else message.get("result")
+             resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
+             resp.raise_for_status()

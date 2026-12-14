@@ -1,0 +1,20 @@
+diff --git a/tests/gateway/test_signal.py b/tests/gateway/test_signal.py
+index 5584f505701..6b750413973 100644
+--- a/tests/gateway/test_signal.py
++++ b/tests/gateway/test_signal.py
+@@ -264,5 +264,7 @@ class TestSignalAttachmentFetch:
+             new=AsyncMock(return_value="/tmp/test.png"),
+         ):
+-            await adapter._fetch_attachment("attachment-123")
++            from sentinel import hermes_image_gate as gate
++            with patch.object(gate, "_scan", return_value=gate.ScanVerdict.CLEAN):
++                await adapter._fetch_attachment("attachment-123")
+
+         call = captured[0]
+@@ -1250,4 +1252,6 @@ class TestSignalContentlessEnvelope:
+         adapter.handle_message = fake_handle
+
++        from sentinel import hermes_image_gate as gate
++        monkeypatch.setattr(gate, "_scan", lambda _: gate.ScanVerdict.CLEAN)
+         # Mock attachment fetch to return a cached image
+         png_data = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100

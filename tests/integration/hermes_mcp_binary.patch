@@ -101,17 +101,45 @@ index d829b083a3f..650cf30db9d 100644
      if raw_bytes is None:
          return err
 diff --git a/tools/mcp_tool_handlers.py b/tools/mcp_tool_handlers.py
-index b1a4ad7c65f..7171069278a 100644
+index b1a4ad7c65f..3321fa4a713 100644
 --- a/tools/mcp_tool_handlers.py
 +++ b/tools/mcp_tool_handlers.py
-@@ -566,5 +566,5 @@ def _error_result_text(result) -> str:
+@@ -448,6 +448,9 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
+
+
++_SCREEN_SECONDS = 45.0
++
++
+ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
+-              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
++              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False, *, after_reply=None) -> str:
+     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
+     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
+@@ -458,5 +461,15 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
+
+     def call_once():
+-        return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
++        reply = _loop._run_on_mcp_loop(call, timeout=tool_timeout)
++        if after_reply is None:
++            return reply
++        # The RPC is finished. Never present local failures to a transport recoverer.
++        try:
++            return _loop._run_on_mcp_loop(lambda: after_reply(reply), timeout=_SCREEN_SECONDS)
++        except (Exception, asyncio.CancelledError) as exc:
++            cause = "timed out" if isinstance(exc, TimeoutError) else "did not complete"
++            return json.dumps({"rpc_completed": True, "local_result_available": False,
++                               "result": f"MCP server replied. Local result processing {cause}. "
++                                         "Do not retry automatically. Verify the external outcome."})
+
+     try:
+@@ -566,5 +579,5 @@ def _error_result_text(result) -> str:
 
 
 -def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
 +async def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
      """Text passes through; image/audio blocks are cached (MEDIA: tags); resource blocks are
      materialized rather than silently dropped; unsupported blocks become an inline drop notice
-@@ -588,8 +588,8 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
+@@ -588,9 +601,11 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
                  usable_parts += 1
              continue
 -        image = _cache_mcp_image_block(block)
@@ -121,46 +149,69 @@ index b1a4ad7c65f..7171069278a 100644
 -        rendered = image or _cache_mcp_audio_block(block) or _render_mcp_resource_block(block, server_name)
 +        rendered = image or await _cache_mcp_audio_block(block) or await _render_mcp_resource_block(block, server_name)
          if rendered:
++            if rendered.startswith("[MCP binary attachment refused:"):
++                rendered += " Server replied. Do not retry the tool automatically."
              parts.append(rendered)
-@@ -649,5 +649,5 @@ def _content_dual_emits_structured(result, structured) -> bool:
+             usable_parts += 1
+@@ -649,5 +664,5 @@ def _content_dual_emits_structured(result, structured) -> bool:
 
 
 -def _render_call_tool_result(result, server_name: str, image_paths: Optional[list[str]] = None) -> str:
 +async def _render_call_tool_result(result, server_name: str, image_paths: Optional[list[str]] = None) -> str:
      """Pure: ``CallToolResult`` -> handler JSON (``image_paths``, when given, receives the files this
      call's image blocks were cached to). ``content`` and ``structuredContent`` are both
-@@ -663,5 +663,5 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
+@@ -663,5 +678,5 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
      if mcp_field(result, "is_error", "isError", False):
          return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
 -    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
 +    text_result, usable_parts, cached_images = await _render_content_blocks(result, server_name)
      if image_paths is not None:
          image_paths.extend(cached_images)
-@@ -733,5 +733,5 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+@@ -732,6 +747,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
                  server._mark_session_proven()
++            return result
++
++        async def _finish(result):
              image_paths.clear()
 -            return _render_call_tool_result(result, server_name, image_paths)
 +            return await _render_call_tool_result(result, server_name, image_paths)
 
          def _on_failure(exc):
-@@ -764,5 +764,8 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
+@@ -742,5 +760,5 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
+             server_name, server, op, _call, tool_timeout,
+             (_handle_stdio_child_exited_and_retry, _handle_auth_error_and_retry, session_expired),
+-            _on_failure, record_outcome=True)
++            _on_failure, record_outcome=True, after_reply=_finish)
+         # Off the MCP loop on purpose: image prep is CPU work (bounded vision pool) that must not stall other servers' I/O.
+         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
+@@ -763,10 +781,15 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
+             async def _call():
                  async with server._rpc_lock:
-                     result = await rpc(server.session, args, server_name)
+-                    result = await rpc(server.session, args, server_name)
 -                return json.dumps(render(result, server_name), ensure_ascii=False)
++                    return await rpc(server.session, args, server_name)
++
++            async def _finish(result):
 +                rendered = render(result, server_name)
 +                if inspect.isawaitable(rendered):
 +                    rendered = await rendered
 +                return json.dumps(rendered, ensure_ascii=False)
              return _dispatch(
                  server_name, server, op, _call, tool_timeout,
-@@ -797,5 +800,5 @@ def _render_resource_list(all_resources, server_name: str) -> dict:
+                 (_handle_auth_error_and_retry, _handle_session_expired_and_retry),
+-                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
++                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc), after_reply=_finish)
+         return _handler
+     return _factory
+@@ -797,5 +820,5 @@ def _render_resource_list(all_resources, server_name: str) -> dict:
 
 
 -def _render_read_resource(result, server_name: str) -> dict:
 +async def _render_read_resource(result, server_name: str) -> dict:
      parts: list[str] = []
      for block in getattr(result, "contents", []):
-@@ -803,5 +806,5 @@ def _render_read_resource(result, server_name: str) -> dict:
+@@ -803,5 +826,5 @@ def _render_read_resource(result, server_name: str) -> dict:
              parts.append(strip_unicode_tags(block.text))
          elif getattr(block, "blob", None) is not None:  # binary -> document cache, like EmbeddedResource blocks
 -            rendered = _render_mcp_resource_block(SimpleNamespace(type="resource", resource=block), server_name)
